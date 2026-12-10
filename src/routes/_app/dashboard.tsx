@@ -2,398 +2,486 @@ import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { db } from "@/lib/db";
-import { SPORT_LABELS, TEAM_SPORTS } from "@/lib/sports";
+import { apiFetch } from "@/lib/session-token";
+import { DEFAULT_SEASONS, SPORT_LABELS, teamParticipatesIn } from "@/lib/sports";
 import type { SportKind } from "@/lib/schedule-generator";
-import { computeStandings, computeTopScorers, type MatchLite } from "@/lib/standings";
+import {
+  computeOverallTeamStats,
+  computeStandings,
+  type MatchLite,
+} from "@/lib/standings";
+import { pickBracketSize } from "@/lib/bracket";
+import { SportBrandLogo } from "@/components/sport-logo";
+import { UpcomingCountdownWidget } from "@/components/countdown-widget";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Trophy,
   Users,
   UserCircle,
   CalendarDays,
   ArrowUpRight,
-  Plus,
-  Volleyball,
-  Activity,
+  GitBranch,
+  Image as ImageIcon,
+  Play,
+  Megaphone,
+  MessageSquarePlus,
+  Pin,
+  Star,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-  LineChart,
-  Line,
-} from "recharts";
 
-
-
-type Team = { id: string; name: string; sport: SportKind };
+type Team = {
+  id: string;
+  name: string;
+  sport: SportKind;
+  sports?: string[] | null;
+  logo_url?: string | null;
+  rating?: number | null;
+};
 type IndPlayer = { id: string; full_name: string; sport: SportKind };
-type TeamPlayer = { id: string; team_id: string; full_name: string };
+type TeamPlayer = { id: string; team_id: string; full_name: string; rating?: number | null };
 
 const SPORT_FILTERS: Array<{ key: "all" | SportKind; label: string }> = [
   { key: "all", label: "Ähli sportlar" },
-  { key: "mini_futbol", label: "Kiçi-futbol" },
   { key: "voleybol", label: "Woleýbol" },
+  { key: "mini_futbol", label: "Kiçi-futbol" },
   { key: "shashka", label: "Şaşka" },
   { key: "kusht", label: "Küşt" },
   { key: "stol_tennis", label: "Stol tennisi" },
 ];
 
 function Dashboard() {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
+  const isAdmin = role === "admin";
+  const isGuest = role === "guest";
   const [matches, setMatches] = useState<MatchLite[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [indPlayers, setIndPlayers] = useState<IndPlayer[]>([]);
   const [teamPlayers, setTeamPlayers] = useState<TeamPlayer[]>([]);
+  const [media, setMedia] = useState<any[]>([]);
+  const [announcements, setAnnouncements] = useState<any[]>([]);
+  const [suggestions, setSuggestions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [sportFilter, setSportFilter] = useState<"all" | SportKind>("all");
+  const [seasonFilter, setSeasonFilter] = useState<string>("all");
 
   async function loadAll() {
-    const [m, t, ip, tp] = await Promise.all([
+    const [m, t, ip, tp, medRes, annRes, sugRes] = await Promise.all([
       db
         .from("matches")
         .select(
-          "id,sport,status,team1_id,team2_id,player1_id,player2_id,score1,score2,details,match_date,match_time,venue,round_number",
+          "id,sport,season,status,team1_id,team2_id,player1_id,player2_id,score1,score2,details,match_date,match_time,venue,round_number",
         )
         .order("match_date", { ascending: true }),
-      db.from("teams").select("id,name,sport"),
+      db.from("teams").select("id,name,sport,sports,logo_url,rating"),
       db.from("individual_registrations").select("id,full_name,sport"),
-      db.from("team_players").select("id,team_id,full_name"),
+      db.from("team_players").select("id,team_id,full_name,rating"),
+      apiFetch("/api/media").then((r) => r.json()).catch(() => ({ data: [] })),
+      apiFetch("/api/announcements").then((r) => r.json()).catch(() => ({ data: [] })),
+      isGuest
+        ? Promise.resolve({ data: [] })
+        : apiFetch("/api/suggestions").then((r) => r.json()).catch(() => ({ data: [] })),
     ]);
     if (m.data) setMatches(m.data as any);
     if (t.data) setTeams(t.data as any);
     if (ip.data) setIndPlayers(ip.data as any);
     if (tp.data) setTeamPlayers(tp.data as any);
+    if (medRes?.data) setMedia(medRes.data);
+    if (annRes?.data) setAnnouncements(annRes.data);
+    if (sugRes?.data) setSuggestions(sugRes.data);
     setLoading(false);
   }
 
   useEffect(() => {
     loadAll();
-    const off = db.subscribe(["matches", "teams", "team_players", "individual_registrations"], () =>
-      loadAll(),
+    const off = db.subscribe(
+      [
+        "matches",
+        "teams",
+        "team_players",
+        "individual_registrations",
+        "media_assets",
+        "announcements",
+        "suggestions",
+      ],
+      () => loadAll(),
     );
     return off;
-  }, []);
+  }, [isGuest]);
+
+  const seasons = useMemo(() => {
+    const set = new Set<string>(DEFAULT_SEASONS);
+    matches.forEach((m) => m.season && set.add(m.season));
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [matches]);
+
+  const seasonMatches = useMemo(
+    () =>
+      seasonFilter === "all"
+        ? matches
+        : matches.filter((m) => (m.season ?? DEFAULT_SEASONS[0]) === seasonFilter),
+    [matches, seasonFilter],
+  );
 
   const teamMap = useMemo(() => Object.fromEntries(teams.map((t) => [t.id, t.name])), [teams]);
   const playerMap = useMemo(
     () => Object.fromEntries(indPlayers.map((p) => [p.id, p.full_name])),
     [indPlayers],
   );
-
-  const filteredMatches = useMemo(
-    () => (sportFilter === "all" ? matches : matches.filter((m) => m.sport === sportFilter)),
-    [matches, sportFilter],
+  const baseRatings = useMemo(
+    () => Object.fromEntries(teams.map((t) => [t.id, t.rating ?? 1000])),
+    [teams],
   );
 
-  const totalPlayers = teamPlayers.length + indPlayers.length;
-  const completed = matches.filter((m) => m.status === "completed");
-  const planned = matches.filter((m) => m.status !== "completed");
+  const filteredMatches = useMemo(
+    () => (sportFilter === "all" ? seasonMatches : seasonMatches.filter((m) => m.sport === sportFilter)),
+    [seasonMatches, sportFilter],
+  );
+
+  const completed = seasonMatches.filter((m) => m.status === "completed");
+  const planned = seasonMatches.filter((m) => m.status !== "completed");
+  const pendingSuggestions = suggestions.filter((s) => s.status === "pending");
+
+  const overallTeamStats = useMemo(
+    () => computeOverallTeamStats(teams, seasonMatches),
+    [teams, seasonMatches],
+  );
+
+  const topClubs = useMemo(
+    () =>
+      [...teams]
+        .map((t) => ({
+          ...t,
+          stats: overallTeamStats[t.id] ?? { played: 0, wins: 0, draws: 0, losses: 0, rating: t.rating ?? 1000 },
+        }))
+        .sort((a, b) => b.stats.rating - a.stats.rating)
+        .slice(0, 5),
+    [teams, overallTeamStats],
+  );
 
   const kpis = [
     {
       label: "Oýunçylar",
-      value: totalPlayers,
-      sub: `${teamPlayers.length} komanda + ${indPlayers.length} indiwidual`,
+      value: teamPlayers.length,
+      sub: `${teams.length} bitewi komanda düzüminde`,
       icon: UserCircle,
     },
     {
       label: "Komandalar",
       value: teams.length,
-      sub: `${new Set(teams.map((t) => t.sport)).size} sport görnüşi`,
+      sub: "Ähli 5 sport görnüşinde",
       icon: Users,
     },
     {
       label: "Geçirilen oýunlar",
       value: completed.length,
-      sub: "Möwsüm 2025",
+      sub: seasonFilter === "all" ? "Ähli möwsümler" : `${seasonFilter} möwsümi`,
       icon: Trophy,
     },
     {
       label: "Galan oýunlar",
       value: planned.length,
-      sub: "Meýilleşdirilen",
+      sub: "Meýilleşdirilen tertip",
       icon: CalendarDays,
-      gold: true,
     },
   ];
 
-  // Sports to show standings for
-  const sportsToRender: SportKind[] =
-    sportFilter === "all"
-      ? (Object.keys(SPORT_LABELS) as SportKind[])
-      : [sportFilter as SportKind];
-
-  const topScorers = useMemo(
-    () => computeTopScorers(matches, (id) => teamMap[id] ?? "—").slice(0, 5),
-    [matches, teamMap],
-  );
-
-  // Recent + Upcoming
   const recent = useMemo(
     () =>
-      [...filteredMatches]
+      filteredMatches
         .filter((m) => m.status === "completed")
-        .sort((a: any, b: any) => (b.match_date > a.match_date ? 1 : -1))
-        .slice(0, 5),
+        .slice(-5)
+        .reverse(),
     [filteredMatches],
   );
+
   const upcoming = useMemo(
-    () =>
-      [...filteredMatches]
-        .filter((m) => m.status !== "completed")
-        .sort((a: any, b: any) => (a.match_date > b.match_date ? 1 : -1))
-        .slice(0, 5),
+    () => filteredMatches.filter((m) => m.status !== "completed").slice(0, 5),
     [filteredMatches],
   );
 
-  // Activity trend: completed matches per day (last 14 days)
-  const trend = useMemo(() => {
-    const days: Record<string, number> = {};
-    const today = new Date();
-    for (let i = 13; i >= 0; i--) {
-      const d = new Date(today);
-      d.setDate(d.getDate() - i);
-      const k = d.toISOString().slice(5, 10);
-      days[k] = 0;
+  const nameOf = (m: any, side: 1 | 2) => {
+    const tid = side === 1 ? m.team1_id : m.team2_id;
+    const pid = side === 1 ? m.player1_id : m.player2_id;
+    const board = side === 1 ? m.details?.player1_name : m.details?.player2_name;
+    if (tid) {
+      const base = teamMap[tid] ?? "—";
+      return board ? `${base} (${board})` : base;
     }
-    for (const m of completed as any[]) {
-      const k = (m.match_date ?? "").slice(5, 10);
-      if (k in days) days[k]++;
-    }
-    return Object.entries(days).map(([date, count]) => ({ date, count }));
-  }, [completed]);
-
-  const nameOf = (m: MatchLite, side: 1 | 2) => {
-    const isTeam = (TEAM_SPORTS as readonly string[]).includes(m.sport);
-    const id = side === 1 ? (isTeam ? m.team1_id : m.player1_id) : isTeam ? m.team2_id : m.player2_id;
-    if (!id) return "—";
-    return (isTeam ? teamMap[id] : playerMap[id]) ?? "—";
+    if (pid) return playerMap[pid] ?? "—";
+    return "Garaşylýar";
   };
 
-
   return (
-    <div className="p-10 max-w-[1600px] mx-auto">
-      <header className="flex items-end justify-between mb-10 gap-6 flex-wrap">
-        <div>
-          <h1 className="text-4xl font-bold tracking-tight">
-            Salam, {user?.full_name || user?.username} 👋
-          </h1>
+    <div className="p-6 lg:p-10 space-y-8 max-w-7xl">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="flex items-start gap-3.5">
+          <SportBrandLogo className="size-12 hidden sm:block mt-0.5" />
+          <div>
+            <p className="text-xs font-semibold text-primary">
+              "Sport" ulgamy · {isGuest ? "Myhman tertibi" : user?.full_name || user?.username}
+            </p>
+            <h1 className="mt-1 text-3xl lg:text-4xl font-bold tracking-tight">
+              Dolandyryş paneli
+            </h1>
+            <p className="text-muted-foreground mt-1">
+              Institut sport bäsleşikleri, bitewi komandalar, möwsüm taryhy, reýting we galereýa.
+            </p>
+          </div>
         </div>
-        <div className="flex items-center gap-3">
-          {upcoming[0] && (
-            <div className="text-right pr-4 border-r border-border">
-              <div className="text-[10px] text-muted-foreground font-bold uppercase tracking-wider">
-                Indiki oýun
-              </div>
-              <div className="text-sm font-semibold">
-                {nameOf(upcoming[0], 1)} vs {nameOf(upcoming[0], 2)}
-              </div>
-              <div className="text-[11px] text-muted-foreground">
-                {(upcoming[0] as any).match_date} · {(upcoming[0] as any).match_time?.slice(0, 5)}
-              </div>
-            </div>
-          )}
-          <Link to="/schedule">
-            <Button className="h-11 px-5 font-semibold gap-2 shadow-sm">
-              <Plus className="size-4" />
-              Täze oýun
-            </Button>
-          </Link>
-        </div>
-      </header>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={seasonFilter} onValueChange={setSeasonFilter}>
+            <SelectTrigger className="w-40 h-9">
+              <SelectValue placeholder="Möwsüm" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Ähli möwsümler</SelectItem>
+              {seasons.map((s) => (
+                <SelectItem key={s} value={s}>
+                  {s}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-      {/* KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 mb-8">
+          <Button asChild variant="outline" size="sm" className="gap-1.5">
+            <Link to="/teams">
+              <Users className="size-4" /> Komandalar
+            </Link>
+          </Button>
+          <Button asChild variant="outline" size="sm" className="gap-1.5">
+            <Link to="/bracket">
+              <GitBranch className="size-4" /> Liga shemasy
+            </Link>
+          </Button>
+          <Button asChild size="sm" className="gap-1.5">
+            <Link to="/announcements">
+              <Megaphone className="size-4" /> {isAdmin ? "Bildiriş dolandyryşy" : "Bildirişler"}
+            </Link>
+          </Button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {kpis.map((k) => (
-          <div
-            key={k.label}
-            className={cn(
-              "bg-card rounded-2xl border border-border/60 p-5 shadow-card relative overflow-hidden",
-              k.gold && "ring-1 ring-gold/40",
-            )}
-          >
-            <div className="flex items-start justify-between">
-              <div
-                className={cn(
-                  "size-10 rounded-xl grid place-items-center",
-                  k.gold ? "bg-gold/15 text-gold-foreground" : "bg-primary-soft text-primary",
-                )}
-              >
-                <k.icon className="size-5" />
-              </div>
-              <span className="text-[10px] font-bold text-success flex items-center gap-1 bg-success/10 px-2 py-0.5 rounded">
-                <Activity className="size-3" />
-                Janly
-              </span>
+          <div key={k.label} className="bg-card rounded-2xl border border-border p-5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-muted-foreground">{k.label}</span>
+              <k.icon className="size-4 text-primary" />
             </div>
-            <div className="mt-4">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {k.label}
-              </div>
-              <div className="text-3xl font-bold mt-1 tracking-tight tabular-nums">
-                {loading ? "…" : k.value}
-              </div>
-              {k.sub && <div className="text-[11px] text-muted-foreground mt-1">{k.sub}</div>}
+            <div className="text-3xl font-bold mt-2 tabular-nums">
+              {loading ? "—" : k.value}
             </div>
+            <div className="text-xs text-muted-foreground mt-1">{k.sub}</div>
           </div>
         ))}
       </div>
 
-      {/* Sport filter */}
-      <div className="flex gap-2 mb-8 overflow-x-auto pb-1">
-        {SPORT_FILTERS.map((s) => (
+      {/* Upcoming Competitions & Matches Countdown Widget */}
+      <UpcomingCountdownWidget
+        matches={seasonMatches as any}
+        announcements={announcements}
+        resolveMatchTitle={(m) => `${nameOf(m, 1)} vs ${nameOf(m, 2)}`}
+        sportFilter={sportFilter}
+      />
+
+      {/* Announcements + Suggestions Command Row */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <section className="xl:col-span-7 bg-card rounded-2xl border border-border p-6 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <Megaphone className="size-4 text-primary" />
+              <h2 className="font-bold text-lg">Oýunlaryň bildirişleri</h2>
+            </div>
+            <Link
+              to="/announcements"
+              className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
+            >
+              {isAdmin ? "Goý / Redaktirle" : "Ählisi"} <ArrowUpRight className="size-3.5" />
+            </Link>
+          </div>
+          {announcements.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-4">Häzirlikçe täze bildiriş ýok.</p>
+          ) : (
+            <div className="divide-y divide-border/60">
+              {announcements.slice(0, 3).map((a: any) => (
+                <div key={a.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    {a.pinned && (
+                      <span className="inline-flex items-center gap-1 text-primary font-semibold">
+                        <Pin className="size-3" /> Berkidilen
+                      </span>
+                    )}
+                    {a.sport && SPORT_LABELS[a.sport] && <span>{SPORT_LABELS[a.sport]}</span>}
+                    {a.match_date && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{a.match_date}</span>
+                      </>
+                    )}
+                    {a.venue && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{a.venue}</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="font-semibold text-sm">{a.title}</div>
+                  <p className="text-xs text-muted-foreground line-clamp-2">{a.content}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="xl:col-span-5 bg-card rounded-2xl border border-border p-6 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <MessageSquarePlus className="size-4 text-primary" />
+              <h2 className="font-bold text-lg">
+                {isGuest
+                  ? "Myhman maglumaty"
+                  : isAdmin
+                    ? "Oýunçylaryň teklipleri"
+                    : "Admina teklip ýazmak"}
+              </h2>
+            </div>
+            {!isGuest && (
+              <Link
+                to="/suggestions"
+                className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
+              >
+                {isAdmin ? `Jogap ber (${pendingSuggestions.length})` : "Teklip ýaz"}{" "}
+                <ArrowUpRight className="size-3.5" />
+              </Link>
+            )}
+          </div>
+          {isGuest ? (
+            <div className="space-y-3 py-2">
+              <p className="text-sm text-muted-foreground">
+                Siz häzir myhman hökmünde diňe görýärsiňiz. Teklip ýazmak ýa-da maglumatlary üýtgetmek üçin öz hasabyňyz bilen giriň.
+              </p>
+              <Button asChild size="sm" variant="outline">
+                <Link to="/stats">Reýting we statistika →</Link>
+              </Button>
+            </div>
+          ) : suggestions.length === 0 ? (
+            <div className="space-y-3 py-2">
+              <p className="text-sm text-muted-foreground">
+                {isAdmin
+                  ? "Häzirlikçe gelen teklip ýok."
+                  : "Topar ýa-da oýun tertibi boýunça teklibiňiz bar bolsa admina ýazyň."}
+              </p>
+              <Button asChild size="sm" variant="outline">
+                <Link to="/suggestions">Teklip sahypasyna geç</Link>
+              </Button>
+            </div>
+          ) : (
+            <div className="divide-y divide-border/60">
+              {suggestions.slice(0, 3).map((s: any) => (
+                <div key={s.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium truncate">{s.author_name}</span>
+                    <span
+                      className={cn(
+                        "font-semibold shrink-0",
+                        s.status === "pending"
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-primary",
+                      )}
+                    >
+                      {s.status === "pending" ? "Jogap garaşylýar" : "Jogap berildi"}
+                    </span>
+                  </div>
+                  <div className="text-sm font-medium truncate">{s.subject}</div>
+                  {s.admin_reply && (
+                    <p className="text-xs text-muted-foreground line-clamp-1">
+                      Jogap: {s.admin_reply}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Sport Filter Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-muted rounded-xl w-fit">
+        {SPORT_FILTERS.map((f) => (
           <button
-            key={s.key}
-            onClick={() => setSportFilter(s.key)}
+            key={f.key}
+            type="button"
+            onClick={() => setSportFilter(f.key)}
             className={cn(
-              "px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors",
-              sportFilter === s.key
-                ? "bg-primary text-primary-foreground"
-                : "bg-card border border-border text-muted-foreground hover:text-foreground hover:border-primary/40",
+              "px-3 py-1.5 text-xs font-medium rounded-lg transition-colors",
+              sportFilter === f.key
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground",
             )}
           >
-            {s.label}
+            {f.label}
           </button>
         ))}
       </div>
 
-      {/* Charts row */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 mb-6">
-        <section className="xl:col-span-7 bg-card rounded-3xl border border-border/60 shadow-card p-6">
-          <h2 className="font-bold text-lg mb-1">Oýunlaryň aktiwligi</h2>
-          <p className="text-xs text-muted-foreground mb-4">Soňky 14 günde geçirilen oýunlar</p>
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={trend}>
-                <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
-                <XAxis dataKey="date" className="text-xs" />
-                <YAxis allowDecimals={false} className="text-xs" />
-                <Tooltip />
-                <Line
-                  type="monotone"
-                  dataKey="count"
-                  stroke="hsl(var(--primary))"
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-
-        <section className="xl:col-span-5 bg-card rounded-3xl border border-border/60 shadow-card p-6">
-          <h2 className="font-bold text-lg mb-1">Utuk paýlanyşy</h2>
-          <p className="text-xs text-muted-foreground mb-4">
-            {sportFilter === "all" ? "Kiçi-futbol" : SPORT_LABELS[sportFilter]} — top 6
-          </p>
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={(() => {
-                  const sp: SportKind =
-                    sportFilter === "all" ? "mini_futbol" : (sportFilter as SportKind);
-                  const isTeam = (TEAM_SPORTS as readonly string[]).includes(sp);
-                  const lookup = (id: string) => (isTeam ? teamMap[id] : playerMap[id]) ?? "—";
-                  return computeStandings(sp, matches, lookup).slice(0, 6);
-                })()}
-              >
-                <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
-                <XAxis dataKey="name" className="text-xs" hide />
-                <YAxis allowDecimals={false} className="text-xs" />
-                <Tooltip />
-                <Bar dataKey="points" fill="hsl(var(--primary))" radius={[8, 8, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-      </div>
-
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        {/* Standings */}
-        <section className="xl:col-span-8 bg-card rounded-3xl border border-border/60 shadow-card overflow-hidden">
-          <div className="p-6 border-b border-border/60 flex items-center justify-between">
-            <div>
-              <h2 className="font-bold text-lg">Turnir tablisalary</h2>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Her sport boýunça awtomatik hasaplanýar
-              </p>
-            </div>
+        {/* Standings preview + auto bracket links */}
+        <section className="xl:col-span-8 bg-card rounded-2xl border border-border p-6 space-y-6">
+          <div className="flex items-center justify-between">
+            <h2 className="font-bold text-lg">Liga tablisalary we Pleý-off</h2>
             <Link
-              to="/stats"
-              className="text-[11px] font-bold text-primary uppercase tracking-wider hover:underline"
+              to="/bracket"
+              className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
             >
-              Doly statistika
+              8/6/4/2 Shema <ArrowUpRight className="size-3.5" />
             </Link>
           </div>
-          <div className="divide-y divide-border/60">
-            {sportsToRender.map((sp) => {
-              const isTeam = (TEAM_SPORTS as readonly string[]).includes(sp);
-              const lookup = (id: string) => (isTeam ? teamMap[id] : playerMap[id]) ?? "—";
-              const rows = computeStandings(sp, matches, lookup).slice(0, 5);
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {(["voleybol", "mini_futbol"] as SportKind[]).map((sp) => {
+              const spTeams = teams.filter((t) => teamParticipatesIn(t, sp));
+              const rows = computeStandings(
+                sp,
+                seasonMatches.filter((m) => m.details?.stage !== "bracket"),
+                (id) => teamMap[id] ?? "—",
+                baseRatings,
+              ).slice(0, 5);
               return (
-                <div key={sp} className="p-6">
-                  <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-sm font-bold uppercase tracking-wider text-muted-foreground">
-                      {SPORT_LABELS[sp]}
-                    </h3>
-                    <span className="text-[10px] text-muted-foreground">
-                      {rows.length} {isTeam ? "komanda" : "oýunçy"}
+                <div key={sp} className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold">
+                      {SPORT_LABELS[sp]} ({spTeams.length} topar)
                     </span>
+                    <Link to={`/bracket?sport=${sp}`} className="text-xs text-primary hover:underline">
+                      {pickBracketSize(spTeams.length)} toparly shema →
+                    </Link>
                   </div>
                   {rows.length === 0 ? (
-                    <p className="text-xs text-muted-foreground py-4 text-center">
-                      Maglumat ýok
-                    </p>
+                    <p className="text-xs text-muted-foreground py-4">Tamamlanan oýun ýok</p>
                   ) : (
-                    <table className="w-full text-left text-sm">
-                      <thead>
-                        <tr className="text-[10px] uppercase tracking-wider text-muted-foreground border-b border-border/40">
-                          <th className="py-2 font-bold">{isTeam ? "Komanda" : "Oýunçy"}</th>
-                          <th className="py-2 font-bold text-center w-10">O</th>
-                          <th className="py-2 font-bold text-center w-10">Ý</th>
-                          <th className="py-2 font-bold text-center w-12">Tap</th>
-                          <th className="py-2 font-bold text-right w-12">Utuk</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {rows.map((row, i) => (
-                          <tr
-                            key={row.id}
-                            className="border-b border-border/30 last:border-0 hover:bg-muted/40"
-                          >
-                            <td className="py-2.5 font-semibold">
-                              <div className="flex items-center gap-3">
-                                <span
-                                  className={cn(
-                                    "w-6 text-[11px] font-bold tabular-nums",
-                                    i < 3 ? "text-gold" : "text-muted-foreground/60",
-                                  )}
-                                >
-                                  {String(i + 1).padStart(2, "0")}
-                                </span>
-                                {row.name}
-                              </div>
-                            </td>
-                            <td className="py-2.5 text-center tabular-nums">{row.played}</td>
-                            <td className="py-2.5 text-center tabular-nums text-success font-semibold">
-                              {row.wins}
-                            </td>
-                            <td className="py-2.5 text-center tabular-nums">
-                              {row.diff > 0 ? `+${row.diff}` : row.diff}
-                            </td>
-                            <td className="py-2.5 text-right font-bold tabular-nums">
-                              {row.points}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <div className="divide-y divide-border/60 text-sm">
+                      {rows.map((r, i) => (
+                        <div key={r.id} className="py-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-xs text-muted-foreground w-4">{i + 1}</span>
+                            <span className="font-medium truncate">{r.name}</span>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className="text-xs font-mono text-muted-foreground">{r.rating}</span>
+                            <span className="font-mono font-bold text-primary tabular-nums">{r.points} u</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               );
@@ -401,171 +489,116 @@ function Dashboard() {
           </div>
         </section>
 
-        {/* Sidebar */}
-        <aside className="xl:col-span-4 space-y-6">
-          <section className="bg-card rounded-3xl border border-border/60 shadow-card p-6">
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="font-bold text-lg">Iň gowy bombardirler</h2>
-              <Link
-                to="/stats"
-                className="text-[11px] font-bold text-primary uppercase tracking-wider hover:underline"
-              >
-                Hemmesi
-              </Link>
-            </div>
-            {topScorers.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4 text-center">
-                Henize gol ýazgysy ýok
-              </p>
-            ) : (
-              <div className="space-y-5">
-                {topScorers.map((p, i) => (
-                  <div key={`${p.name}-${i}`} className="flex items-center gap-4">
-                    <div className="size-10 rounded-full bg-primary-soft text-primary grid place-items-center text-xs font-bold">
-                      {p.name
-                        .split(" ")
-                        .map((x) => x[0])
-                        .join("")
-                        .slice(0, 2)
-                        .toUpperCase()}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-bold truncate">{p.name}</div>
-                      <div className="text-[11px] text-muted-foreground uppercase tracking-wide truncate">
-                        {p.team} · {p.goals} gol
-                      </div>
-                    </div>
-                    <div
-                      className={cn(
-                        "text-2xl font-black tabular-nums",
-                        i === 0 ? "text-gold" : "text-muted-foreground/25",
-                      )}
-                    >
-                      {String(i + 1).padStart(2, "0")}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {recent[0] && (
-            <section className="bg-sidebar text-sidebar-foreground rounded-3xl shadow-elev p-6 relative overflow-hidden">
-              <div className="absolute -top-12 -right-12 size-40 rounded-full bg-gold/10 blur-2xl" />
-              <div className="relative z-10">
-                <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-gold mb-4">
-                  <Volleyball className="size-3.5" />
-                  Soňky netije · {SPORT_LABELS[recent[0].sport]}
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-center flex-1">
-                    <div className="text-[11px] text-sidebar-muted italic mb-1 truncate">
-                      {nameOf(recent[0], 1)}
-                    </div>
-                    <div className="text-3xl font-black tabular-nums">
-                      {recent[0].score1 ?? 0}
-                    </div>
-                  </div>
-                  <div className="text-[10px] font-bold text-sidebar-muted/60">VS</div>
-                  <div className="text-center flex-1">
-                    <div className="text-[11px] text-sidebar-muted italic mb-1 truncate">
-                      {nameOf(recent[0], 2)}
-                    </div>
-                    <div className="text-3xl font-black tabular-nums">
-                      {recent[0].score2 ?? 0}
-                    </div>
-                  </div>
-                </div>
+        {/* Top Rated Clubs */}
+        <aside className="xl:col-span-4 bg-card rounded-2xl border border-border p-6">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-bold text-lg flex items-center gap-1.5">
+              <Star className="size-4 text-gold" /> Komanda reýtingi
+            </h2>
+            <Link to="/stats" className="text-xs font-semibold text-primary hover:underline">
+              Hemmesi
+            </Link>
+          </div>
+          {topClubs.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-6 text-center">Komanda ýok</p>
+          ) : (
+            <div className="space-y-3.5">
+              {topClubs.map((t, i) => (
                 <Link
-                  to="/results"
-                  className="mt-5 w-full flex items-center justify-center gap-1.5 py-2 bg-sidebar-foreground/10 hover:bg-gold hover:text-gold-foreground text-[11px] font-bold uppercase tracking-wider rounded-lg transition-colors"
+                  key={t.id}
+                  to={`/teams/${t.id}`}
+                  className="flex items-center gap-3 hover:bg-muted/40 p-1.5 -mx-1.5 rounded-lg transition-colors"
                 >
-                  Jikme-jiklik <ArrowUpRight className="size-3" />
+                  <span className="font-mono text-xs text-muted-foreground w-4">{i + 1}</span>
+                  {t.logo_url ? (
+                    <img
+                      src={t.logo_url}
+                      alt={t.name}
+                      className="size-8 rounded-lg object-contain border bg-background p-0.5 shrink-0"
+                    />
+                  ) : (
+                    <div className="size-8 rounded-lg bg-primary/10 text-primary grid place-items-center text-xs font-bold shrink-0">
+                      {t.name.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-semibold truncate">{t.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {t.stats.wins} ýeňiş · {t.stats.played} oýun
+                    </div>
+                  </div>
+                  <div className="text-sm font-bold font-mono tabular-nums text-primary">
+                    {t.stats.rating}
+                  </div>
                 </Link>
-              </div>
-            </section>
+              ))}
+            </div>
           )}
         </aside>
 
         {/* Recent matches */}
-        <section className="xl:col-span-7 bg-card rounded-3xl border border-border/60 shadow-card p-6">
-          <div className="flex items-center justify-between mb-5">
-            <h2 className="font-bold text-lg">Soňky oýunlar</h2>
-            <Link
-              to="/results"
-              className="text-[11px] font-bold text-primary uppercase tracking-wider hover:underline"
-            >
+        <section className="xl:col-span-7 bg-card rounded-2xl border border-border p-6">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-bold text-lg">Soňky netijeler</h2>
+            <Link to="/results" className="text-xs font-semibold text-primary hover:underline">
               Ählisi
             </Link>
           </div>
-          {recent.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-8 text-center">
-              Geçirilen oýun ýok
-            </p>
+          {loading ? (
+            <p className="text-sm text-muted-foreground py-6 text-center">Ýüklenýär...</p>
+          ) : recent.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-6 text-center">Geçirilen oýun ýok</p>
           ) : (
-            <div className="divide-y divide-border/50">
+            <div className="divide-y divide-border/60">
               {recent.map((m: any) => (
-                <div key={m.id} className="py-4 flex items-center gap-4 first:pt-0 last:pb-0">
-                  <div className="w-20 text-[11px] text-muted-foreground">
-                    <div className="font-bold text-foreground">{m.match_date}</div>
-                    <div className="uppercase tracking-wide">{SPORT_LABELS[m.sport]}</div>
-                  </div>
-                  <div className="flex-1 flex items-center gap-3 text-sm">
-                    <div className="flex-1 text-right font-semibold truncate">{nameOf(m, 1)}</div>
-                    <div className="px-3 py-1 rounded-md bg-muted font-bold tabular-nums">
-                      {m.score1 ?? 0} : {m.score2 ?? 0}
+                <div key={m.id} className="py-3 space-y-1">
+                  <div className="flex items-center gap-3 text-sm">
+                    <div className="w-24 shrink-0 text-xs text-muted-foreground">
+                      <div className="font-mono text-foreground">{m.match_date}</div>
+                      <div>{SPORT_LABELS[m.sport]}</div>
                     </div>
-                    <div className="flex-1 font-semibold truncate">{nameOf(m, 2)}</div>
+                    <div className="flex-1 flex items-center gap-2 min-w-0">
+                      <span className="flex-1 text-right font-medium truncate">{nameOf(m, 1)}</span>
+                      <span className="px-2.5 py-0.5 rounded bg-muted font-mono font-bold tabular-nums shrink-0">
+                        {m.score1 ?? 0} : {m.score2 ?? 0}
+                      </span>
+                      <span className="flex-1 font-medium truncate">{nameOf(m, 2)}</span>
+                    </div>
                   </div>
-                  <span className="text-[10px] font-bold text-success bg-success/10 px-2 py-0.5 rounded uppercase">
-                    Tamam
-                  </span>
+                  {m.details?.mvp_player_name && (
+                    <div className="pl-[108px] text-[11px] text-muted-foreground truncate">
+                      Iň gowy oýunçy: <span className="font-semibold text-primary">{m.details.mvp_player_name}</span>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           )}
         </section>
 
-        {/* Schedule */}
-        <section className="xl:col-span-5 bg-card rounded-3xl border border-border/60 shadow-card p-6">
-          <div className="flex items-center justify-between mb-5">
-            <h2 className="font-bold text-lg">Raspisanýe</h2>
-            <Link
-              to="/schedule"
-              className="text-[11px] font-bold text-primary uppercase tracking-wider hover:underline"
-            >
+        {/* Upcoming schedule */}
+        <section className="xl:col-span-5 bg-card rounded-2xl border border-border p-6">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-bold text-lg">Ýakynlaşýan oýunlar</h2>
+            <Link to="/schedule" className="text-xs font-semibold text-primary hover:underline">
               Ählisi
             </Link>
           </div>
           {upcoming.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-8 text-center">
-              Meýilleşdirilen oýun ýok
-            </p>
+            <p className="text-sm text-muted-foreground py-6 text-center">Meýilleşdirilen oýun ýok</p>
           ) : (
-            <div className="space-y-3">
-              {upcoming.map((u: any, i) => (
-                <div
-                  key={u.id}
-                  className={cn(
-                    "p-3.5 rounded-2xl border flex items-center gap-3 transition-colors hover:border-primary/40",
-                    i === 0 ? "border-gold/40 bg-gold/5" : "border-border/60",
-                  )}
-                >
-                  <div className="text-center px-2 border-r border-border/60 pr-3">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                      {u.match_date}
-                    </div>
-                    <div className="text-sm font-bold mt-0.5">
-                      {u.match_time?.slice(0, 5)}
-                    </div>
+            <div className="space-y-2.5">
+              {upcoming.map((u: any) => (
+                <div key={u.id} className="p-3 rounded-xl border border-border/80 flex items-center gap-3">
+                  <div className="text-center pr-3 border-r border-border/60 shrink-0">
+                    <div className="text-[11px] font-mono text-muted-foreground">{u.match_date}</div>
+                    <div className="text-xs font-bold font-mono">{u.match_time?.slice(0, 5)}</div>
                   </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-bold truncate">
-                      {nameOf(u, 1)}{" "}
-                      <span className="text-muted-foreground font-normal mx-1">vs</span>{" "}
-                      {nameOf(u, 2)}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold truncate">
+                      {nameOf(u, 1)} vs {nameOf(u, 2)}
                     </div>
-                    <div className="text-[11px] text-muted-foreground uppercase tracking-wide">
+                    <div className="text-xs text-muted-foreground truncate">
                       {SPORT_LABELS[u.sport]} · {u.venue}
                     </div>
                   </div>
@@ -575,9 +608,59 @@ function Dashboard() {
           )}
         </section>
       </div>
+
+      {/* Gallery Highlights */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="font-bold text-xl flex items-center gap-2">
+            <ImageIcon className="size-5 text-primary" /> Surat we wideo galereýasy
+          </h2>
+          <Link to="/media" className="text-xs font-semibold text-primary hover:underline flex items-center gap-1">
+            Ähli galereýa <ArrowUpRight className="size-3.5" />
+          </Link>
+        </div>
+        {media.length === 0 ? (
+          <div className="rounded-2xl border bg-card p-8 text-center text-sm text-muted-foreground">
+            Galereýada entäk faýl ýok.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {media.slice(0, 4).map((item: any) => (
+              <Link
+                key={item.id}
+                to="/media"
+                className="group rounded-xl border bg-card overflow-hidden hover:border-primary/50 transition-colors"
+              >
+                <div className="aspect-video bg-muted relative overflow-hidden">
+                  {item.media_type === "image" ? (
+                    <img
+                      src={item.url}
+                      alt={item.title || item.original_name}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-black grid place-items-center">
+                      <Play className="size-8 text-white" />
+                    </div>
+                  )}
+                </div>
+                <div className="p-3">
+                  <div className="text-xs text-muted-foreground truncate">
+                    {item.sport ? SPORT_LABELS[item.sport] : "Galereýa"}
+                    {item.match_label ? ` · ${item.match_label}` : ""}
+                  </div>
+                  <div className="text-sm font-semibold truncate mt-0.5">
+                    {item.title || item.original_name}
+                  </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
-
 
 export default Dashboard;

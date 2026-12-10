@@ -1,14 +1,31 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { apiFetch, setSessionToken } from "./session-token";
 
-export type AppRole = "admin" | "coach" | "player";
+export type AppRole = "admin" | "coach" | "player" | "guest";
 
 export interface AuthUser {
   id: string;
   username: string;
   full_name: string;
+  avatar_url: string | null;
+  phone: string | null;
+  faculty: string | null;
+  bio: string | null;
+  favorite_sport: string | null;
+  created_at?: string;
 }
+
 export interface AuthSession {
   user: AuthUser;
+}
+
+export interface ProfileUpdateInput {
+  full_name: string;
+  avatar_url?: string | null;
+  phone?: string | null;
+  faculty?: string | null;
+  bio?: string | null;
+  favorite_sport?: string | null;
 }
 
 interface AuthState {
@@ -17,8 +34,11 @@ interface AuthState {
   role: AppRole | null;
   loading: boolean;
   signIn: (username: string, password: string) => Promise<{ error?: string }>;
+  signInAsGuest: () => Promise<{ error?: string }>;
   signUp: (input: { username: string; password: string; full_name: string }) => Promise<{ error?: string }>;
   signOut: () => Promise<void>;
+  updateProfile: (input: ProfileUpdateInput) => Promise<{ error?: string }>;
+  changePassword: (input: { current_password: string; new_password: string }) => Promise<{ error?: string }>;
   refresh: () => Promise<void>;
 }
 
@@ -28,21 +48,27 @@ const AuthContext = createContext<AuthState>({
   role: null,
   loading: true,
   signIn: async () => ({}),
+  signInAsGuest: async () => ({}),
   signUp: async () => ({}),
   signOut: async () => {},
+  updateProfile: async () => ({}),
+  changePassword: async () => ({}),
   refresh: async () => {},
 });
 
-async function post(url: string, body?: unknown): Promise<{ error?: string }> {
+async function requestJson(
+  url: string,
+  method: "POST" | "PUT",
+  body?: unknown,
+): Promise<{ error?: string; token?: string }> {
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      credentials: "same-origin",
+    const res = await apiFetch(url, {
+      method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body ?? {}),
     });
-    if (res.ok) return {};
     const data = await res.json().catch(() => null);
+    if (res.ok) return { token: data?.token };
     return { error: data?.error?.message ?? `HTTP ${res.status}` };
   } catch (e: any) {
     return { error: e?.message ?? "Tor ýalňyşlygy" };
@@ -56,7 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+      const res = await apiFetch("/api/auth/me");
       const data = await res.json();
       setUser(data.user ?? null);
       setRole(data.role ?? null);
@@ -71,6 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     refresh();
     const onExpired = () => {
+      setSessionToken(null);
       setUser(null);
       setRole(null);
     };
@@ -79,19 +106,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const signIn: AuthState["signIn"] = async (username, password) => {
-    const r = await post("/api/auth/login", { username, password });
-    if (!r.error) await refresh();
-    return r;
+    const r = await requestJson("/api/auth/login", "POST", { username, password });
+    if (!r.error) {
+      if (r.token) setSessionToken(r.token);
+      await refresh();
+    }
+    return { error: r.error };
   };
+
+  const signInAsGuest: AuthState["signInAsGuest"] = async () => {
+    const r = await requestJson("/api/auth/guest", "POST");
+    if (!r.error) {
+      if (r.token) setSessionToken(r.token);
+      await refresh();
+    }
+    return { error: r.error };
+  };
+
   const signUp: AuthState["signUp"] = async (input) => {
-    const r = await post("/api/auth/signup", input);
-    if (!r.error) await refresh();
-    return r;
+    const r = await requestJson("/api/auth/signup", "POST", input);
+    if (!r.error) {
+      if (r.token) setSessionToken(r.token);
+      await refresh();
+    }
+    return { error: r.error };
   };
+
   const signOut = async () => {
-    await post("/api/auth/logout");
+    await requestJson("/api/auth/logout", "POST");
+    setSessionToken(null);
     setUser(null);
     setRole(null);
+  };
+
+  const updateProfile: AuthState["updateProfile"] = async (input) => {
+    const r = await requestJson("/api/auth/profile", "PUT", input);
+    if (!r.error) await refresh();
+    return { error: r.error };
+  };
+
+  const changePassword: AuthState["changePassword"] = async (input) => {
+    const r = await requestJson("/api/auth/change-password", "POST", input);
+    return { error: r.error };
   };
 
   return (
@@ -102,8 +158,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         role,
         loading,
         signIn,
+        signInAsGuest,
         signUp,
         signOut,
+        updateProfile,
+        changePassword,
         refresh,
       }}
     >

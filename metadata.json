@@ -1,0 +1,8 @@
+{
+  "name": "Institut Sport",
+  "description": "Institut içi sport bäsleşiklerini, toparlary, liga shemalaryny we media galereýasyny dolandyrmak üçin portaly.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

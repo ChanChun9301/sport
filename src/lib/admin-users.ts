@@ -1,13 +1,22 @@
+import { apiFetch } from "./session-token";
+
 export type CreateUserInput = {
   username: string;
   full_name: string;
   password: string;
   role: "admin" | "coach" | "player";
+  faculty?: string | null;
+};
+
+export type UpdateUserInput = {
+  full_name?: string;
+  faculty?: string | null;
+  role?: "admin" | "coach" | "player";
+  password?: string;
 };
 
 async function request<T>(url: string, init: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "same-origin",
+  const res = await apiFetch(url, {
     headers: { "Content-Type": "application/json" },
     ...init,
   });
@@ -19,6 +28,12 @@ async function request<T>(url: string, init: RequestInit): Promise<T> {
 export const adminCreateUser = (input: CreateUserInput) =>
   request<{ id: string; username: string }>("/api/admin/users", {
     method: "POST",
+    body: JSON.stringify(input),
+  });
+
+export const adminUpdateUser = (id: string, input: UpdateUserInput) =>
+  request<{ ok: true }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: "PUT",
     body: JSON.stringify(input),
   });
 

@@ -1,18 +1,25 @@
 import { Link } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/db";
+import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
-import { SPORT_LABELS, TEAM_SPORTS, type TeamSport } from "@/lib/sports";
+import { ALL_SPORTS, SPORT_LABELS, teamParticipatesIn } from "@/lib/sports";
+import { computeOverallTeamStats, type MatchLite } from "@/lib/standings";
+import { uploadMedia } from "@/lib/media-upload";
+import { SVG_CREST_PRESETS, buildTeamSvgFile } from "@/components/sport-logo";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-  DialogFooter,
 } from "@/components/ui/dialog";
 import {
   Select,
@@ -21,8 +28,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import {
   Table,
   TableBody,
@@ -31,107 +36,181 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { toast } from "sonner";
-import { Plus, Users, Trash2, UserPlus, Search } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { uploadMedia } from "@/lib/media-upload";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { toast } from "sonner";
+import { Pencil, Plus, Search, Sparkles, Star, Trash2, Upload, UserPlus, Users } from "lucide-react";
 
-
-
-type Team = {
+export interface Team {
   id: string;
   name: string;
-  sport: TeamSport;
+  sport: string;
+  sports?: string[] | null;
   coach_id: string | null;
   coach_name: string | null;
   logo_url: string | null;
-  created_at: string;
-};
+  description?: string | null;
+  rating?: number | null;
+}
 
-type TeamPlayer = {
+export interface TeamPlayer {
   id: string;
   team_id: string;
   full_name: string;
+  sport?: string | null;
   jersey_number: number | null;
   position: string | null;
   group_name: string | null;
   photo_url: string | null;
-};
+  rating?: number | null;
+}
 
 function TeamsPage() {
   const { user, role } = useAuth();
   const [teams, setTeams] = useState<Team[]>([]);
   const [playersByTeam, setPlayersByTeam] = useState<Record<string, TeamPlayer[]>>({});
-  const [loading, setLoading] = useState(true);
-  const [openTeam, setOpenTeam] = useState(false);
-  const [selectedTeam, setSelectedTeam] = useState<Team | null>(null);
+  const [matches, setMatches] = useState<MatchLite[]>([]);
+  const [filter, setFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [sportFilter, setSportFilter] = useState<TeamSport | "all">("all");
+  const [sortBy, setSortBy] = useState<"rating_desc" | "name_asc" | "name_desc" | "players_desc" | "wins_desc">("rating_desc");
+  const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
+  const [loading, setLoading] = useState(true);
 
-  const canManage = role === "admin" || role === "coach";
+  const [teamDialogOpen, setTeamDialogOpen] = useState(false);
+  const [editingTeam, setEditingTeam] = useState<Team | null>(null);
+  const [playerDialog, setPlayerDialog] = useState<{ team: Team; player?: TeamPlayer } | null>(null);
 
-  const filteredTeams = teams.filter((t) => {
-    if (sportFilter !== "all" && t.sport !== sportFilter) return false;
-    if (search && !t.name.toLowerCase().includes(search.toLowerCase()) &&
-        !(t.coach_name ?? "").toLowerCase().includes(search.toLowerCase())) return false;
-    return true;
-  });
+  const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
+  const [selectedPlayerIds, setSelectedPlayerIds] = useState<string[]>([]);
+  const [confirmState, setConfirmState] = useState<
+    | { type: "team"; team: Team }
+    | { type: "bulk-teams"; ids: string[] }
+    | { type: "player"; player: TeamPlayer }
+    | { type: "bulk-players"; ids: string[] }
+    | null
+  >(null);
+
+  const canManageTeam = role === "admin" || role === "coach";
 
   async function loadTeams() {
     setLoading(true);
-    const { data: teamData, error } = await db
-      .from("teams")
-      .select("*")
-      .order("created_at", { ascending: false });
-    if (error) {
-      toast.error(error.message);
-      setLoading(false);
-      return;
-    }
-    setTeams((teamData ?? []) as Team[]);
-
-    const { data: playerData } = await db.from("team_players").select("*");
+    const [tRes, pRes, mRes] = await Promise.all([
+      db.from("teams").select("*").order("rating", { ascending: false }),
+      db.from("team_players").select("*").order("rating", { ascending: false }),
+      db.from("matches").select("id,sport,season,status,team1_id,team2_id,player1_id,player2_id,score1,score2,details"),
+    ]);
+    setTeams((tRes.data as Team[]) ?? []);
     const grouped: Record<string, TeamPlayer[]> = {};
-    (playerData ?? []).forEach((p: any) => {
-      grouped[p.team_id] = grouped[p.team_id] ?? [];
-      grouped[p.team_id].push(p);
+    (pRes.data as TeamPlayer[] | null)?.forEach((p) => {
+      (grouped[p.team_id] ??= []).push(p);
     });
     setPlayersByTeam(grouped);
+    setMatches((mRes.data as MatchLite[]) ?? []);
     setLoading(false);
   }
 
   useEffect(() => {
     loadTeams();
+    const off = db.subscribe(["teams", "team_players", "matches"], () => loadTeams());
+    return off;
   }, []);
 
-  async function deleteTeam(id: string) {
-    if (!confirm("Bu komandany pozmaly?")) return;
-    const { error } = await db.from("teams").delete().eq("id", id);
-    if (error) return toast.error(error.message);
-    toast.success("Komanda pozuldy");
-    loadTeams();
+  const overallStats = useMemo(() => computeOverallTeamStats(teams, matches), [teams, matches]);
+
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return teams
+      .filter((t) => filter === "all" || teamParticipatesIn(t, filter))
+      .filter((t) => {
+        if (!q) return true;
+        const players = playersByTeam[t.id] ?? [];
+        return (
+          t.name.toLowerCase().includes(q) ||
+          (t.coach_name ?? "").toLowerCase().includes(q) ||
+          players.some((p) => p.full_name.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        if (sortBy === "name_asc") {
+          return a.name.localeCompare(b.name, "tk", { sensitivity: "base" });
+        }
+        if (sortBy === "name_desc") {
+          return b.name.localeCompare(a.name, "tk", { sensitivity: "base" });
+        }
+        if (sortBy === "players_desc") {
+          return (playersByTeam[b.id]?.length ?? 0) - (playersByTeam[a.id]?.length ?? 0);
+        }
+        if (sortBy === "wins_desc") {
+          return (overallStats[b.id]?.wins ?? 0) - (overallStats[a.id]?.wins ?? 0);
+        }
+        return (
+          (overallStats[b.id]?.rating ?? b.rating ?? 1000) -
+          (overallStats[a.id]?.rating ?? a.rating ?? 1000)
+        );
+      });
+  }, [teams, filter, search, playersByTeam, overallStats, sortBy]);
+
+  async function executeConfirmedDelete() {
+    const c = confirmState;
+    setConfirmState(null);
+    if (!c) return;
+    if (c.type === "team") {
+      const { error } = await db.from("teams").delete().eq("id", c.team.id);
+      if (error) return toast.error(error.message);
+      toast.success("Komanda pozuldy");
+      loadTeams();
+    } else if (c.type === "player") {
+      const { error } = await db.from("team_players").delete().eq("id", c.player.id);
+      if (error) return toast.error(error.message);
+      toast.success("Oýunçy pozuldy");
+      loadTeams();
+    } else if (c.type === "bulk-teams" || c.type === "bulk-players") {
+      const table = c.type === "bulk-teams" ? "teams" : "team_players";
+      const res = await apiFetch("/api/db/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ table, ids: c.ids }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) return toast.error(body?.error?.message ?? "Pozup bolmady");
+      toast.success(`${body?.deleted ?? c.ids.length} ýazgy pozuldy`);
+      if (c.type === "bulk-teams") setSelectedTeamIds([]);
+      else setSelectedPlayerIds([]);
+      loadTeams();
+    }
   }
 
+  const allVisibleTeamsSelected =
+    visible.length > 0 && visible.every((t) => selectedTeamIds.includes(t.id));
+
+  const toggleAllVisibleTeams = () => {
+    if (allVisibleTeamsSelected) {
+      setSelectedTeamIds((prev) => prev.filter((id) => !visible.some((t) => t.id === id)));
+    } else {
+      setSelectedTeamIds((prev) => Array.from(new Set([...prev, ...visible.map((t) => t.id)])));
+    }
+  };
+
   return (
-    <div className="p-10 space-y-8">
-      <div className="flex items-end justify-between">
+    <div className="p-6 lg:p-10 space-y-6">
+      <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-4xl font-bold tracking-tight">Komandalar</h1>
-          <p className="text-muted-foreground mt-2">
-            Woleýbol we mini-futbol komandalaryny hasaba al we dolandyr.
+          <h1 className="text-3xl lg:text-4xl font-bold tracking-tight">Bitewi Komandalar</h1>
+          <p className="text-muted-foreground mt-1.5">
+            Ähli sport görnüşleri boýunça bitewi komandalar, SVG logotipler, reýting we sport boýunça oýunçy düzümi.
           </p>
         </div>
-        {canManage && (
-          <Dialog open={openTeam} onOpenChange={setOpenTeam}>
+        {canManageTeam && (
+          <Dialog open={teamDialogOpen} onOpenChange={setTeamDialogOpen}>
             <DialogTrigger asChild>
-              <Button size="lg" className="gap-2">
-                <Plus className="size-4" /> Täze Komanda Goş
+              <Button className="gap-2">
+                <Plus className="size-4" /> Täze komanda
               </Button>
             </DialogTrigger>
             <TeamFormDialog
-              userId={user?.id ?? ""}
+              userId={user!.id}
               onSaved={() => {
-                setOpenTeam(false);
+                setTeamDialogOpen(false);
                 loadTeams();
               }}
             />
@@ -139,135 +218,407 @@ function TeamsPage() {
         )}
       </div>
 
-      <div className="flex flex-wrap gap-3 items-center">
-        <div className="relative flex-1 min-w-[240px] max-w-md">
-          <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Komanda ýa-da trener boýunça gözleg..."
-            className="pl-9"
-          />
-        </div>
-        <Select value={sportFilter} onValueChange={(v) => setSportFilter(v as any)}>
-          <SelectTrigger className="w-48"><SelectValue placeholder="Sport" /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Ähli sportlar</SelectItem>
-            {TEAM_SPORTS.map((s) => (
-              <SelectItem key={s} value={s}>{SPORT_LABELS[s]}</SelectItem>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <Tabs value={filter} onValueChange={setFilter}>
+          <TabsList className="flex flex-wrap h-auto">
+            <TabsTrigger value="all">Ählisi ({teams.length})</TabsTrigger>
+            {ALL_SPORTS.map((s) => (
+              <TabsTrigger key={s} value={s}>
+                {SPORT_LABELS[s]}
+              </TabsTrigger>
             ))}
-          </SelectContent>
-        </Select>
-        <div className="ml-auto text-sm text-muted-foreground">
-          Jemi: <span className="font-semibold text-foreground">{filteredTeams.length}</span>
+          </TabsList>
+        </Tabs>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-60">
+            <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Komanda ýa-da oýunçy gözle..."
+              className="pl-9 h-9"
+            />
+          </div>
+          <Select value={sortBy} onValueChange={(v) => setSortBy(v as any)}>
+            <SelectTrigger className="w-44 h-9 text-xs">
+              <SelectValue placeholder="Tertiple" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="rating_desc">Reýting boýunça</SelectItem>
+              <SelectItem value="name_asc">A–Z (Komanda ady)</SelectItem>
+              <SelectItem value="name_desc">Z–A (Komanda ady)</SelectItem>
+              <SelectItem value="wins_desc">Ýeňiş sany boýunça</SelectItem>
+              <SelectItem value="players_desc">Oýunçy sany boýunça</SelectItem>
+            </SelectContent>
+          </Select>
+          <div className="flex items-center rounded-lg border bg-card p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode("cards")}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                viewMode === "cards" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+              }`}
+            >
+              Kartlar
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                viewMode === "table" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+              }`}
+            >
+              Reýting tablisasy
+            </button>
+          </div>
         </div>
       </div>
+
+      {canManageTeam && (selectedTeamIds.length > 0 || selectedPlayerIds.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/40 bg-primary/5 px-4 py-2.5 text-sm">
+          <span>
+            Saýlanan:{" "}
+            {selectedTeamIds.length > 0 && <strong>{selectedTeamIds.length} komanda </strong>}
+            {selectedPlayerIds.length > 0 && <strong>{selectedPlayerIds.length} oýunçy</strong>}
+          </span>
+          <div className="flex items-center gap-2">
+            {selectedTeamIds.length > 0 && (
+              <Button
+                size="sm"
+                variant="destructive"
+                className="gap-1.5"
+                onClick={() => setConfirmState({ type: "bulk-teams", ids: selectedTeamIds })}
+              >
+                <Trash2 className="size-3.5" /> Saýlanan komandalary poz
+              </Button>
+            )}
+            {selectedPlayerIds.length > 0 && (
+              <Button
+                size="sm"
+                variant="destructive"
+                className="gap-1.5"
+                onClick={() => setConfirmState({ type: "bulk-players", ids: selectedPlayerIds })}
+              >
+                <Trash2 className="size-3.5" /> Saýlanan oýunçylary poz
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setSelectedTeamIds([]);
+                setSelectedPlayerIds([]);
+              }}
+            >
+              Arassala
+            </Button>
+          </div>
+        </div>
+      )}
 
       {loading ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-64 rounded-2xl" />
+            <Skeleton key={i} className="h-64 rounded-xl" />
           ))}
         </div>
-      ) : filteredTeams.length === 0 ? (
+      ) : visible.length === 0 ? (
         <Card className="p-16 text-center">
           <Users className="size-10 mx-auto text-muted-foreground/60" />
-          <p className="mt-4 font-semibold">Komanda tapylmady</p>
+          <p className="mt-4 font-semibold">Entäk komanda ýok</p>
           <p className="text-sm text-muted-foreground mt-1">
-            Gözleg ölçeglerini üýtgediň ýa-da täze komanda goşuň.
+            Ilkinji komandany goşmak üçin ýokardaky düwmä basyň.
           </p>
+        </Card>
+      ) : viewMode === "table" ? (
+        <Card className="p-0 overflow-hidden">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                {canManageTeam && (
+                  <TableHead className="w-10">
+                    <Checkbox
+                      checked={allVisibleTeamsSelected}
+                      onCheckedChange={toggleAllVisibleTeams}
+                      aria-label="Ählisini saýla"
+                    />
+                  </TableHead>
+                )}
+                <TableHead className="w-12">#</TableHead>
+                <TableHead>Komanda</TableHead>
+                <TableHead>Sport görnüşleri</TableHead>
+                <TableHead>Trener</TableHead>
+                <TableHead className="text-center">Oýunçy</TableHead>
+                <TableHead className="text-center">Ý / U</TableHead>
+                <TableHead className="text-right">Reýting</TableHead>
+                {canManageTeam && <TableHead className="w-24 text-right">Hereket</TableHead>}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {visible.map((t, idx) => {
+                const st = overallStats[t.id] ?? { played: 0, wins: 0, draws: 0, losses: 0, rating: t.rating ?? 1000 };
+                const players = playersByTeam[t.id] ?? [];
+                const activeSports = ALL_SPORTS.filter((sp) => teamParticipatesIn(t, sp));
+                return (
+                  <TableRow key={t.id}>
+                    {canManageTeam && (
+                      <TableCell>
+                        <Checkbox
+                          checked={selectedTeamIds.includes(t.id)}
+                          onCheckedChange={(chk) =>
+                            setSelectedTeamIds((prev) =>
+                              chk ? [...prev, t.id] : prev.filter((x) => x !== t.id),
+                            )
+                          }
+                          aria-label={`${t.name} saýla`}
+                        />
+                      </TableCell>
+                    )}
+                    <TableCell className="font-mono font-bold tabular-nums">{idx + 1}</TableCell>
+                    <TableCell>
+                      <Link to={`/teams/${t.id}`} className="flex items-center gap-2.5 font-semibold hover:underline">
+                        {t.logo_url ? (
+                          <img
+                            src={t.logo_url}
+                            alt={t.name}
+                            className="size-8 rounded-lg object-contain border bg-background p-0.5 shrink-0"
+                          />
+                        ) : (
+                          <div className="size-8 rounded-lg bg-primary/10 text-primary grid place-items-center text-xs font-bold shrink-0">
+                            {t.name.slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
+                        <span>{t.name}</span>
+                      </Link>
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground max-w-60 truncate">
+                      {activeSports.map((sp) => SPORT_LABELS[sp]).join(" · ")}
+                    </TableCell>
+                    <TableCell className="text-sm">{t.coach_name ?? "—"}</TableCell>
+                    <TableCell className="text-center tabular-nums">{players.length}</TableCell>
+                    <TableCell className="text-center font-mono text-xs tabular-nums">
+                      {st.wins} / {st.losses}
+                    </TableCell>
+                    <TableCell className="text-right font-mono font-bold text-primary tabular-nums">
+                      <span className="inline-flex items-center gap-1">
+                        <Star className="size-3.5 text-gold" /> {st.rating}
+                      </span>
+                    </TableCell>
+                    {canManageTeam && (
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          <Button size="icon" variant="ghost" onClick={() => setEditingTeam(t)}>
+                            <Pencil className="size-4" />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => setConfirmState({ type: "team", team: t })}
+                          >
+                            <Trash2 className="size-4 text-destructive" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    )}
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         </Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {filteredTeams.map((t) => {
-            const players = playersByTeam[t.id] ?? [];
+          {visible.map((t) => {
+            const allPlayers = playersByTeam[t.id] ?? [];
+            const cardPlayers =
+              filter === "all"
+                ? allPlayers
+                : allPlayers.filter((p) => (p.sport || t.sport) === filter);
+            const owns = role === "admin" || (role === "coach" && (t.coach_id === user?.id || canManageTeam));
+            const st = overallStats[t.id] ?? { played: 0, wins: 0, draws: 0, losses: 0, rating: t.rating ?? 1000 };
+            const activeSports = ALL_SPORTS.filter((sp) => teamParticipatesIn(t, sp));
+            const cardAllSelected =
+              cardPlayers.length > 0 && cardPlayers.every((p) => selectedPlayerIds.includes(p.id));
+
+            const toggleCardPlayers = () => {
+              if (cardAllSelected) {
+                setSelectedPlayerIds((prev) =>
+                  prev.filter((id) => !cardPlayers.some((p) => p.id === id)),
+                );
+              } else {
+                setSelectedPlayerIds((prev) =>
+                  Array.from(new Set([...prev, ...cardPlayers.map((p) => p.id)])),
+                );
+              }
+            };
+
             return (
               <Card key={t.id}>
-                <CardHeader className="flex flex-row items-start justify-between">
-                  <div className="flex items-start gap-3">
+                <CardHeader className="flex flex-row items-start justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
                     {t.logo_url ? (
                       <img
                         src={t.logo_url}
                         alt={t.name}
-                        className="size-12 rounded-lg object-cover border"
+                        referrerPolicy="no-referrer"
+                        className="size-14 rounded-xl object-contain bg-muted/40 border p-1 shrink-0"
                       />
                     ) : (
-                      <div className="size-12 rounded-lg bg-muted grid place-items-center text-xs font-bold text-muted-foreground">
+                      <div className="size-14 rounded-xl bg-primary/10 text-primary grid place-items-center font-bold text-lg shrink-0">
                         {t.name.slice(0, 2).toUpperCase()}
                       </div>
                     )}
-                    <div>
-                      <Link to={`/teams/${t.id}`}>
-                        <CardTitle className="text-2xl hover:underline cursor-pointer">{t.name}</CardTitle>
-                      </Link>
-                      {t.coach_name && (
-                        <p className="text-xs text-muted-foreground mt-1">
-                          Trener: {t.coach_name}
-                        </p>
-                      )}
-                      <div className="mt-2 flex gap-2">
-                        <Badge variant="secondary">{SPORT_LABELS[t.sport]}</Badge>
-                        <Badge variant="outline">{players.length} oýunçy</Badge>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <CardTitle className="text-xl truncate">
+                          <Link to={`/teams/${t.id}`} className="hover:underline">
+                            {t.name}
+                          </Link>
+                        </CardTitle>
+                        <span className="inline-flex items-center gap-1 text-xs font-mono font-bold text-primary">
+                          <Star className="size-3.5 text-gold" /> {st.rating}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span>{allPlayers.length} oýunçy</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{st.wins} ýeňiş / {st.played} oýun</span>
+                        {t.coach_name && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Trener: {t.coach_name}</span>
+                          </>
+                        )}
+                      </div>
+                      <div className="mt-1 text-[11px] text-primary/90 truncate">
+                        {activeSports.map((sp) => SPORT_LABELS[sp]).join(" · ")}
                       </div>
                     </div>
                   </div>
-                  {canManage && (
-                    <div className="flex gap-2">
+                  {owns && (
+                    <div className="flex items-center gap-1 shrink-0">
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => setSelectedTeam(t)}
+                        className="gap-1.5 whitespace-nowrap"
+                        onClick={() => setPlayerDialog({ team: t })}
                       >
-                        <UserPlus className="size-4 mr-1" /> Oýunçy
+                        <UserPlus className="size-3.5" /> Oýunçy
                       </Button>
                       <Button
                         size="icon"
                         variant="ghost"
-                        onClick={() => deleteTeam(t.id)}
+                        title="Komandany we SVG logotipi üýtget"
+                        onClick={() => setEditingTeam(t)}
                       >
-                        <Trash2 className="size-4" />
+                        <Pencil className="size-4" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title="Komandany poz"
+                        onClick={() => setConfirmState({ type: "team", team: t })}
+                      >
+                        <Trash2 className="size-4 text-destructive" />
                       </Button>
                     </div>
                   )}
                 </CardHeader>
                 <CardContent>
-                  {players.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      Oýunçy goşulmadyk.
+                  {cardPlayers.length === 0 ? (
+                    <p className="text-sm text-muted-foreground py-4 text-center">
+                      Bu sport boýunça oýunçylar entäk goşulmady.
                     </p>
                   ) : (
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead className="w-12">№</TableHead>
+                          {owns && (
+                            <TableHead className="w-9">
+                              <Checkbox
+                                checked={cardAllSelected}
+                                onCheckedChange={toggleCardPlayers}
+                                aria-label="Topardaky oýunçylaryň ählisini saýla"
+                              />
+                            </TableHead>
+                          )}
+                          <TableHead className="w-10">№</TableHead>
                           <TableHead>Ady</TableHead>
-                          <TableHead>Topar</TableHead>
-                          <TableHead>Pozisiýa</TableHead>
+                          <TableHead>Sport</TableHead>
+                          <TableHead className="text-right">Reýting</TableHead>
+                          {owns && <TableHead className="w-16" />}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {players.map((p) => (
-                          <TableRow key={p.id}>
-                            <TableCell>{p.jersey_number ?? "-"}</TableCell>
-                            <TableCell className="font-medium">
-                              <Link
-                                to={`/players/${p.id}`}
-                                className="flex items-center gap-2 hover:underline"
-                              >
-                                {p.photo_url && (
-                                  <img
-                                    src={p.photo_url}
-                                    alt={p.full_name}
-                                    className="size-7 rounded-full object-cover"
+                        {cardPlayers.map((p) => {
+                          const pSport = p.sport || t.sport;
+                          return (
+                            <TableRow key={p.id}>
+                              {owns && (
+                                <TableCell>
+                                  <Checkbox
+                                    checked={selectedPlayerIds.includes(p.id)}
+                                    onCheckedChange={(chk) =>
+                                      setSelectedPlayerIds((prev) =>
+                                        chk ? [...prev, p.id] : prev.filter((x) => x !== p.id),
+                                      )
+                                    }
+                                    aria-label={`${p.full_name} saýla`}
                                   />
-                                )}
-                                {p.full_name}
-                              </Link>
-                            </TableCell>
-                            <TableCell>{p.group_name ?? "-"}</TableCell>
-                            <TableCell>{p.position ?? "-"}</TableCell>
-                          </TableRow>
-                        ))}
+                                </TableCell>
+                              )}
+                              <TableCell className="font-mono tabular-nums">{p.jersey_number ?? "-"}</TableCell>
+                              <TableCell className="font-medium">
+                                <Link to={`/players/${p.id}`} className="flex items-center gap-2 hover:underline">
+                                  {p.photo_url && (
+                                    <img
+                                      src={p.photo_url}
+                                      alt={p.full_name}
+                                      className="size-7 rounded-full object-cover border shrink-0"
+                                    />
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="truncate">{p.full_name}</div>
+                                    {(p.position || p.group_name) && (
+                                      <div className="text-[11px] text-muted-foreground truncate">
+                                        {[p.position, p.group_name].filter(Boolean).join(" · ")}
+                                      </div>
+                                    )}
+                                  </div>
+                                </Link>
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                                {SPORT_LABELS[pSport] ?? pSport}
+                              </TableCell>
+                              <TableCell className="text-right font-mono tabular-nums font-semibold">
+                                {p.rating ?? 1000}
+                              </TableCell>
+                              {owns && (
+                                <TableCell>
+                                  <div className="flex items-center justify-end gap-0.5">
+                                    <Button
+                                      size="icon"
+                                      variant="ghost"
+                                      className="size-7"
+                                      onClick={() => setPlayerDialog({ team: t, player: p })}
+                                    >
+                                      <Pencil className="size-3.5" />
+                                    </Button>
+                                    <Button
+                                      size="icon"
+                                      variant="ghost"
+                                      className="size-7"
+                                      onClick={() => setConfirmState({ type: "player", player: p })}
+                                    >
+                                      <Trash2 className="size-3.5 text-destructive" />
+                                    </Button>
+                                  </div>
+                                </TableCell>
+                              )}
+                            </TableRow>
+                          );
+                        })}
                       </TableBody>
                     </Table>
                   )}
@@ -278,116 +629,275 @@ function TeamsPage() {
         </div>
       )}
 
-      <Dialog open={!!selectedTeam} onOpenChange={(o) => !o && setSelectedTeam(null)}>
-        {selectedTeam && (
-          <PlayerFormDialog
-            team={selectedTeam}
+      {/* Edit existing team + SVG logo */}
+      <Dialog open={!!editingTeam} onOpenChange={(o) => !o && setEditingTeam(null)}>
+        {editingTeam && (
+          <TeamFormDialog
+            userId={user!.id}
+            existing={editingTeam}
             onSaved={() => {
-              setSelectedTeam(null);
+              setEditingTeam(null);
               loadTeams();
             }}
           />
         )}
       </Dialog>
+
+      {/* Add / Edit player */}
+      <Dialog open={!!playerDialog} onOpenChange={(o) => !o && setPlayerDialog(null)}>
+        {playerDialog && (
+          <PlayerFormDialog
+            team={playerDialog.team}
+            existing={playerDialog.player}
+            defaultSport={filter !== "all" ? filter : undefined}
+            onSaved={() => {
+              setPlayerDialog(null);
+              loadTeams();
+            }}
+          />
+        )}
+      </Dialog>
+
+      <ConfirmDialog
+        open={!!confirmState}
+        onOpenChange={(o) => !o && setConfirmState(null)}
+        title="Pozmagy tassyklamaly?"
+        description={
+          confirmState?.type === "team"
+            ? `"${confirmState.team.name}" komandasy we onuň oýunçylary pozular.`
+            : confirmState?.type === "player"
+              ? `"${confirmState.player.full_name}" oýunçyny pozmalymy?`
+              : `Saýlanan ${confirmState && "ids" in confirmState ? confirmState.ids.length : 0} sany ýazgy pozular.`
+        }
+        confirmLabel="Poz"
+        destructive
+        onConfirm={() => void executeConfirmedDelete()}
+      />
     </div>
   );
 }
 
-function TeamFormDialog({
+export function TeamFormDialog({
   userId,
+  existing,
   onSaved,
 }: {
   userId: string;
+  existing?: Team;
   onSaved: () => void;
 }) {
-  const [name, setName] = useState("");
-  const [sport, setSport] = useState<TeamSport>("voleybol");
-  const [coachName, setCoachName] = useState("");
-  const [logoUrl, setLogoUrl] = useState("");
+  const initialSports =
+    existing?.sports && existing.sports.length > 0
+      ? existing.sports
+      : existing?.sport
+        ? [existing.sport]
+        : [...ALL_SPORTS];
+
+  const [name, setName] = useState(existing?.name ?? "");
+  const [sports, setSports] = useState<string[]>(initialSports);
+  const [coachName, setCoachName] = useState(existing?.coach_name ?? "");
+  const [rating, setRating] = useState(String(existing?.rating ?? 1000));
+  const [description, setDescription] = useState(existing?.description ?? "");
+  const [logoUrl, setLogoUrl] = useState(existing?.logo_url ?? "");
   const [saving, setSaving] = useState(false);
   const [logoBusy, setLogoBusy] = useState(false);
   const [logoDrag, setLogoDrag] = useState(false);
 
+  function toggleSport(sp: string) {
+    setSports((prev) =>
+      prev.includes(sp)
+        ? prev.length > 1
+          ? prev.filter((x) => x !== sp)
+          : prev
+        : [...prev, sp],
+    );
+  }
+
   async function setLogoFile(file?: File) {
     if (!file) return;
-    if (!["image/png", "image/jpeg"].includes(file.type)) return toast.error("Diňe PNG ýa-da JPG logotip saýlaň");
+    if (!file.type.startsWith("image/")) {
+      return toast.error("Diňe SVG, PNG, JPG, WEBP ýa-da GIF logotip saýlaň");
+    }
     setLogoBusy(true);
-    try { const result = await uploadMedia(file); setLogoUrl(result.url); toast.success("Logotip ýüklendi"); }
-    catch (e: any) { toast.error(e.message || "Logotip ýüklenmedi"); }
-    finally { setLogoBusy(false); }
+    try {
+      const result = await uploadMedia(file, { purpose: "logo" });
+      setLogoUrl(result.url);
+      toast.success("Logotip faýly ýüklendi");
+    } catch (e: any) {
+      toast.error(e.message || "Logotip ýüklenmedi");
+    } finally {
+      setLogoBusy(false);
+    }
+  }
+
+  async function createSvgCrest(bg: string, accent: string) {
+    if (!name.trim()) return toast.error("Ilki komandanyň adyny ýazyň");
+    const svgFile = buildTeamSvgFile(name.trim(), bg, accent);
+    await setLogoFile(svgFile);
   }
 
   async function submit() {
     if (!name.trim()) return toast.error("Komandanyň ady gerek");
+    const primarySport = sports[0] ?? "voleybol";
+    const parsedRating = Math.max(500, Math.min(3000, Number(rating) || 1000));
     setSaving(true);
-    const { error } = await db.from("teams").insert({
+    let error;
+    const payload = {
       name: name.trim(),
-      sport,
-      coach_id: userId,
-      created_by: userId,
+      sport: primarySport,
+      sports,
       coach_name: coachName.trim() || null,
       logo_url: logoUrl.trim() || null,
-    });
+      rating: parsedRating,
+      description: description.trim() || null,
+    };
+    if (existing) {
+      ({ error } = await db.from("teams").update(payload).eq("id", existing.id));
+    } else {
+      ({ error } = await db.from("teams").insert({
+        ...payload,
+        coach_id: userId,
+        created_by: userId,
+      }));
+    }
     setSaving(false);
     if (error) return toast.error(error.message);
-    toast.success("Komanda goşuldy");
-    setName("");
-    setCoachName("");
-    setLogoUrl("");
+    toast.success(existing ? "Komanda täzelendi" : "Komanda goşuldy");
     onSaved();
   }
 
   return (
-    <DialogContent>
+    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
       <DialogHeader>
-        <DialogTitle>Täze komanda</DialogTitle>
+        <DialogTitle>{existing ? "Komandany üýtget" : "Täze bitewi komanda"}</DialogTitle>
       </DialogHeader>
       <div className="space-y-4">
-        <div className="space-y-2">
-          <Label>Komandanyň ady *</Label>
-          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} />
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="sm:col-span-2 space-y-1.5">
+            <Label>Komandanyň ady *</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder="Nesil" />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Başlangyç reýting</Label>
+            <Input
+              type="number"
+              min={500}
+              max={3000}
+              value={rating}
+              onChange={(e) => setRating(e.target.value)}
+            />
+          </div>
         </div>
+
         <div className="space-y-2">
-          <Label>Sport *</Label>
-          <Select value={sport} onValueChange={(v) => setSport(v as TeamSport)}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {TEAM_SPORTS.map((s) => (
-                <SelectItem key={s} value={s}>
-                  {SPORT_LABELS[s]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <Label>Gatnaşýan sport görnüşleri</Label>
+          <div className="flex flex-wrap gap-2">
+            {ALL_SPORTS.map((sp) => {
+              const active = sports.includes(sp);
+              return (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={() => toggleSport(sp)}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                    active
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-card text-muted-foreground border-border hover:text-foreground"
+                  }`}
+                >
+                  {SPORT_LABELS[sp]}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <div className="space-y-2">
-          <Label>Treneriň ady</Label>
-          <Input
-            value={coachName}
-            onChange={(e) => setCoachName(e.target.value)}
-            maxLength={100}
-            placeholder="Aman Amanow"
-          />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label>Treneriň ady</Label>
+            <Input
+              value={coachName}
+              onChange={(e) => setCoachName(e.target.value)}
+              maxLength={100}
+              placeholder="Aman Amanow"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Bellik / Fakultet</Label>
+            <Input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              maxLength={160}
+              placeholder="Sanly tehnologiýalar fakulteti"
+            />
+          </div>
         </div>
+
         <div className="space-y-2">
-          <Label>Komandanyň logotipi (PNG / JPG)</Label>
+          <Label>SVG Logotip döret ýa-da faýl ýükle</Label>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground flex items-center gap-1 mr-1">
+              <Sparkles className="size-3 text-primary" /> Çalt SVG nyşan:
+            </span>
+            {SVG_CREST_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={logoBusy}
+                onClick={() => void createSvgCrest(preset.bg, preset.accent)}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] hover:bg-muted transition-colors"
+              >
+                <span className="size-3 rounded-full border" style={{ backgroundColor: preset.bg }} />
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
           <div
-            onDragOver={e => { e.preventDefault(); setLogoDrag(true); }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setLogoDrag(true);
+            }}
             onDragLeave={() => setLogoDrag(false)}
-            onDrop={e => { e.preventDefault(); setLogoDrag(false); void setLogoFile(e.dataTransfer.files?.[0]); }}
-            className={`rounded-xl border-2 border-dashed p-4 text-center ${logoDrag ? "border-primary bg-primary/5" : "border-border"}`}
+            onDrop={(e) => {
+              e.preventDefault();
+              setLogoDrag(false);
+              void setLogoFile(e.dataTransfer.files?.[0]);
+            }}
+            className={`rounded-xl border-2 border-dashed p-4 text-center transition-colors ${
+              logoDrag ? "border-primary bg-primary/5" : "border-border"
+            }`}
           >
-            {logoUrl && <img src={logoUrl} alt="Logotip" className="mx-auto mb-3 size-16 rounded-lg object-contain border" />}
-            <p className="text-sm text-muted-foreground">PNG/JPG faýly şu ýere süýräň ýa-da saýlaň</p>
-            <Input type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg" disabled={logoBusy} className="mt-3 cursor-pointer" onChange={e => void setLogoFile(e.target.files?.[0])} />
-            {logoBusy && <p className="text-xs mt-2">Ýüklenýär...</p>}
+            {logoUrl ? (
+              <div className="flex flex-col items-center gap-2 mb-3">
+                <img
+                  src={logoUrl}
+                  alt="Logotip"
+                  className="size-20 rounded-xl object-contain border bg-background p-1"
+                />
+                <Button type="button" variant="ghost" size="sm" onClick={() => setLogoUrl("")}>
+                  Logotipi aýyr
+                </Button>
+              </div>
+            ) : (
+              <Upload className="size-7 mx-auto text-muted-foreground mb-2" />
+            )}
+            <p className="text-xs text-muted-foreground">
+              SVG / PNG / JPG / WEBP logo faýlyny şu ýere süýräň ýa-da saýlaň
+            </p>
+            <Input
+              type="file"
+              accept="image/svg+xml,image/png,image/jpeg,image/webp,image/gif"
+              disabled={logoBusy}
+              className="mt-3 cursor-pointer"
+              onChange={(e) => void setLogoFile(e.target.files?.[0])}
+            />
+            {logoBusy && <p className="text-xs mt-2 text-primary">Logotip ýüklenýär...</p>}
           </div>
         </div>
       </div>
       <DialogFooter>
-        <Button onClick={submit} disabled={saving}>
+        <Button onClick={submit} disabled={saving || logoBusy}>
           {saving ? "Saklanýar..." : "Sakla"}
         </Button>
       </DialogFooter>
@@ -395,44 +905,76 @@ function TeamFormDialog({
   );
 }
 
-function PlayerFormDialog({
+export function PlayerFormDialog({
   team,
+  existing,
+  defaultSport,
   onSaved,
 }: {
   team: Team;
+  existing?: TeamPlayer;
+  defaultSport?: string;
   onSaved: () => void;
 }) {
-  const [fullName, setFullName] = useState("");
-  const [jersey, setJersey] = useState("");
-  const [position, setPosition] = useState("");
-  const [groupName, setGroupName] = useState("");
-  const [photoUrl, setPhotoUrl] = useState("");
+  const allowedSports = ALL_SPORTS.filter((sp) => teamParticipatesIn(team, sp));
+  const [fullName, setFullName] = useState(existing?.full_name ?? "");
+  const [sport, setSport] = useState<string>(
+    existing?.sport ?? defaultSport ?? allowedSports[0] ?? team.sport ?? "voleybol",
+  );
+  const [jersey, setJersey] = useState(existing?.jersey_number != null ? String(existing.jersey_number) : "");
+  const [position, setPosition] = useState(existing?.position ?? "");
+  const [groupName, setGroupName] = useState(existing?.group_name ?? "");
+  const [rating, setRating] = useState(String(existing?.rating ?? 1000));
+  const [photoUrl, setPhotoUrl] = useState(existing?.photo_url ?? "");
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  async function handlePhotoFile(file?: File) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) return toast.error("Diňe surat faýlyny saýlaň");
+    setPhotoBusy(true);
+    try {
+      const res = await uploadMedia(file, { purpose: "player" });
+      setPhotoUrl(res.url);
+      toast.success("Oýunçynyň suraty ýüklendi");
+    } catch (e: any) {
+      toast.error(e.message || "Surat ýüklenmedi");
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
 
   async function submit() {
     if (!fullName.trim()) return toast.error("Ady gerek");
     setSaving(true);
-    const { error } = await db.from("team_players").insert({
+    const payload = {
       team_id: team.id,
       full_name: fullName.trim(),
+      sport,
       jersey_number: jersey ? Number(jersey) : null,
       position: position.trim() || null,
       group_name: groupName.trim() || null,
+      rating: Math.max(500, Math.min(3000, Number(rating) || 1000)),
       photo_url: photoUrl.trim() || null,
-    });
+    };
+    const { error } = existing
+      ? await db.from("team_players").update(payload).eq("id", existing.id)
+      : await db.from("team_players").insert(payload);
     setSaving(false);
     if (error) return toast.error(error.message);
-    toast.success("Oýunçy goşuldy");
+    toast.success(existing ? "Oýunçy täzelendi" : "Oýunçy goşuldy");
     onSaved();
   }
 
   return (
     <DialogContent>
       <DialogHeader>
-        <DialogTitle>{team.name} — oýunçy goş</DialogTitle>
+        <DialogTitle>
+          {team.name} — {existing ? "oýunçyny üýtget" : "oýunçy goş"}
+        </DialogTitle>
       </DialogHeader>
       <div className="space-y-4">
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Label>Ady we Familiýasy *</Label>
           <Input
             value={fullName}
@@ -442,47 +984,68 @@ function PlayerFormDialog({
           />
         </div>
         <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-2">
-            <Label>Belgi (№)</Label>
+          <div className="space-y-1.5">
+            <Label>Sport görnüşi</Label>
+            <Select value={sport} onValueChange={setSport}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ALL_SPORTS.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    {SPORT_LABELS[s]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Reýting</Label>
             <Input
               type="number"
-              min={0}
-              max={99}
-              value={jersey}
-              onChange={(e) => setJersey(e.target.value)}
+              min={500}
+              max={3000}
+              value={rating}
+              onChange={(e) => setRating(e.target.value)}
             />
           </div>
-          <div className="space-y-2">
-            <Label>Pozisiýa</Label>
-            <Input value={position} onChange={(e) => setPosition(e.target.value)} maxLength={50} />
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <Label>Belgi (№)</Label>
+            <Input type="number" min={0} max={99} value={jersey} onChange={(e) => setJersey(e.target.value)} />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Pozisiýa / Dereje</Label>
+            <Input value={position} onChange={(e) => setPosition(e.target.value)} maxLength={50} placeholder="Hüjümçi / 1-nji stol" />
           </div>
         </div>
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Label>Topar / Kurs</Label>
-          <Input
-            value={groupName}
-            onChange={(e) => setGroupName(e.target.value)}
-            maxLength={50}
-            placeholder="3-A"
-          />
+          <Input value={groupName} onChange={(e) => setGroupName(e.target.value)} maxLength={50} placeholder="3-A" />
         </div>
-        <div className="space-y-2">
-          <Label>Surat URL salgysy</Label>
-          <Input
-            value={photoUrl}
-            onChange={(e) => setPhotoUrl(e.target.value)}
-            placeholder="https://..."
-          />
+        <div className="space-y-1.5">
+          <Label>Oýunçynyň suraty (faýl)</Label>
+          <div className="flex items-center gap-3">
+            {photoUrl && (
+              <img src={photoUrl} alt="Oýunçy" className="size-12 rounded-full object-cover border shrink-0" />
+            )}
+            <Input
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/svg+xml"
+              disabled={photoBusy}
+              onChange={(e) => void handlePhotoFile(e.target.files?.[0])}
+            />
+          </div>
         </div>
       </div>
       <DialogFooter>
-        <Button onClick={submit} disabled={saving}>
+        <Button onClick={submit} disabled={saving || photoBusy}>
           {saving ? "Saklanýar..." : "Sakla"}
         </Button>
       </DialogFooter>
     </DialogContent>
   );
 }
-
 
 export default TeamsPage;

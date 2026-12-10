@@ -5,11 +5,6 @@ import { requireAuth, type AuthedUser } from "./auth";
 import { db } from "./db";
 import { emitChange } from "./events";
 
-/**
- * Umumy sorag API-sy (Supabase PostgREST-iň ulanylýan bölegi) + RLS düzgünleri.
- * Ähli identifikatorlar shemadan barlanýar, bahalar parametr hökmünde berilýär.
- */
-
 const TABLES = [
   "profiles",
   "user_roles",
@@ -19,17 +14,22 @@ const TABLES = [
   "matches",
   "venues",
   "app_settings",
+  "season_awards",
 ] as const;
 type Table = (typeof TABLES)[number];
 
-const JSON_COLS: Partial<Record<Table, string[]>> = { matches: ["details"] };
+const JSON_COLS: Partial<Record<Table, string[]>> = {
+  teams: ["sports"],
+  matches: ["details"],
+  app_settings: ["sport_modes", "season_statuses"],
+};
 const BOOL_COLS: Partial<Record<Table, string[]>> = { venues: ["active"] };
-// Ýazylýan sütünlerden çykarylýanlar (awtomatiki ýa-da üýtgedilmeýän)
 const PROTECTED_COLS = new Set(["id", "created_at", "updated_at", "created_by", "registered_by"]);
 const OWNER_COL: Partial<Record<Table, string>> = {
   teams: "created_by",
   matches: "created_by",
   individual_registrations: "registered_by",
+  season_awards: "created_by",
 };
 
 const columns = new Map<Table, Set<string>>();
@@ -46,19 +46,24 @@ class HttpError extends Error {
     super(message);
   }
 }
+
 const forbidden = () => new HttpError(403, "Bu amal üçin rugsat ýok.");
 
 type Scope = { sql: string; params: unknown[] } | "all" | null;
+const isGuest = (u: AuthedUser) => u.roles.includes("guest");
 const isAdmin = (u: AuthedUser) => u.roles.includes("admin");
 const isStaff = (u: AuthedUser) => isAdmin(u) || u.roles.includes("coach");
 const ownsTeam = (u: AuthedUser, teamId: unknown) =>
   typeof teamId === "string" &&
   !!db.prepare("SELECT 1 FROM teams WHERE id = ? AND (coach_id = ? OR created_by = ?)").get(teamId, u.id, u.id);
 
-type Op = "select" | "insert" | "update" | "delete";
-
-/** Setir derejesindäki ruhsat (Postgres RLS USING). null = gadagan. */
 function rowScope(t: Table, op: "select" | "update" | "delete", u: AuthedUser): Scope {
+  if (isGuest(u)) {
+    if (op !== "select") return null;
+    if (t === "user_roles" || t === "profiles") return null;
+    return "all";
+  }
+
   switch (t) {
     case "profiles":
       if (op === "select") return "all";
@@ -67,35 +72,36 @@ function rowScope(t: Table, op: "select" | "update" | "delete", u: AuthedUser): 
       if (isAdmin(u)) return "all";
       return op === "select" ? { sql: `"user_id" = ?`, params: [u.id] } : null;
     case "teams":
-      if (op === "select" || isAdmin(u)) return "all";
-      return { sql: `("coach_id" = ? OR "created_by" = ?)`, params: [u.id, u.id] };
+      if (op === "select" || isStaff(u)) return "all";
+      return null;
     case "team_players":
-      if (op === "select" || isAdmin(u)) return "all";
-      return {
-        sql: `"team_id" IN (SELECT id FROM teams WHERE coach_id = ? OR created_by = ?)`,
-        params: [u.id, u.id],
-      };
+      if (op === "select" || isStaff(u)) return "all";
+      return null;
     case "individual_registrations":
       if (op === "select" || isAdmin(u)) return "all";
       return { sql: `"registered_by" = ?`, params: [u.id] };
     case "matches":
       return op === "select" || isStaff(u) ? "all" : null;
     case "venues":
+      return op === "select" || isAdmin(u) ? "all" : null;
     case "app_settings":
       return op === "select" || isAdmin(u) ? "all" : null;
+    case "season_awards":
+      return op === "select" || isStaff(u) ? "all" : null;
   }
 }
 
-/** Täze setir goşmak ruhsaty (WITH CHECK). */
 function canInsert(t: Table, u: AuthedUser, row: Record<string, unknown>): boolean {
+  if (isGuest(u)) return false;
   switch (t) {
     case "profiles":
       return false;
     case "teams":
     case "matches":
+    case "season_awards":
       return isStaff(u);
     case "team_players":
-      return isAdmin(u) || ownsTeam(u, row.team_id);
+      return isAdmin(u) || isStaff(u) || ownsTeam(u, row.team_id);
     case "individual_registrations":
       return isStaff(u) || row.player_user_id === u.id;
     case "user_roles":
@@ -120,7 +126,7 @@ function outRow(t: Table, row: Record<string, unknown>) {
       try {
         row[c] = JSON.parse(row[c] as string);
       } catch {
-        row[c] = {};
+        row[c] = c === "sports" ? [] : {};
       }
     }
   }
@@ -143,11 +149,13 @@ const Body = z.object({
   table: z.enum(TABLES),
   op: z.enum(["select", "insert", "update", "delete"]),
   columns: z.string().max(500).optional(),
-  filters: z.array(z.object({ col: z.string(), val: z.union([z.string(), z.number(), z.boolean(), z.null()]) })).default([]),
+  filters: z
+    .array(z.object({ col: z.string(), val: z.union([z.string(), z.number(), z.boolean(), z.null()]) }))
+    .default([]),
   or: z.string().max(1000).optional(),
   order: z.array(z.object({ col: z.string(), ascending: z.boolean().default(true) })).default([]),
   limit: z.number().int().positive().max(10000).optional(),
-  values: z.union([z.record(z.unknown()), z.array(z.record(z.unknown()))]).optional(),
+  values: z.union([z.record(z.string(), z.unknown()), z.array(z.record(z.string(), z.unknown()))]).optional(),
   returning: z.boolean().default(false),
   single: z.enum(["maybe", "one"]).optional(),
 });
@@ -162,20 +170,22 @@ queryRouter.post("/", (req, res) => {
   const t = q.table as Table;
   const user = res.locals.user as AuthedUser;
   const cols = columns.get(t)!;
+
   const checkCol = (c: string) => {
     if (!cols.has(c)) throw new HttpError(400, `"${c}" sütüni ${t} tablisasynda ýok.`);
     return `"${c}"`;
   };
 
   try {
-    // ---- WHERE (filters + or + RLS scope) ----
     const where: string[] = [];
     const params: unknown[] = [];
+
     for (const f of q.filters) {
       const v = coerce(t, f.col, f.val);
       where.push(v === null ? `${checkCol(f.col)} IS NULL` : `${checkCol(f.col)} = ?`);
       if (v !== null) params.push(v);
     }
+
     if (q.or) {
       const parts = q.or.split(",").map((s) => {
         const m = /^([a-z0-9_]+)\.eq\.(.*)$/.exec(s.trim());
@@ -185,6 +195,7 @@ queryRouter.post("/", (req, res) => {
       });
       where.push(`(${parts.join(" OR ")})`);
     }
+
     const buildWhere = (op: "select" | "update" | "delete") => {
       const scope = rowScope(t, op, user);
       if (scope === null) throw forbidden();
@@ -196,6 +207,7 @@ queryRouter.post("/", (req, res) => {
       }
       return { sql: w.length ? ` WHERE ${w.join(" AND ")}` : "", params: p };
     };
+
     const selectByIds = (ids: string[]) =>
       ids.length
         ? (db
@@ -203,7 +215,6 @@ queryRouter.post("/", (req, res) => {
             .all(...ids) as Record<string, unknown>[])
         : [];
 
-    // ---- SELECT ----
     if (q.op === "select") {
       let selectList = "*";
       if (q.columns && q.columns.trim() !== "*") {
@@ -220,7 +231,6 @@ queryRouter.post("/", (req, res) => {
           q.order
             .map((o) => {
               const c = checkCol(o.col);
-              // Postgres: ASC -> NULL-lar soňda, DESC -> NULL-lar başda
               return o.ascending ? `${c} IS NULL, ${c} ASC` : `${c} IS NOT NULL, ${c} DESC`;
             })
             .join(", ")
@@ -234,7 +244,6 @@ queryRouter.post("/", (req, res) => {
       return res.json({ data: q.single ? (rows[0] ?? null) : rows, error: null });
     }
 
-    // ---- INSERT ----
     if (q.op === "insert") {
       if (!q.values) throw new HttpError(400, "values ýok.");
       const list = Array.isArray(q.values) ? q.values : [q.values];
@@ -252,7 +261,7 @@ queryRouter.post("/", (req, res) => {
           const id = crypto.randomUUID();
           row.id = id;
           const owner = OWNER_COL[t];
-          if (owner) row[owner] = user.id; // awtor hemişe sessiýadaky ulanyjy
+          if (owner) row[owner] = user.id;
           const keys = Object.keys(row);
           db.prepare(
             `INSERT INTO "${t}" (${keys.map((k) => `"${k}"`).join(",")}) VALUES (${keys.map(() => "?").join(",")})`,
@@ -266,7 +275,6 @@ queryRouter.post("/", (req, res) => {
       return res.json({ data, error: null });
     }
 
-    // ---- UPDATE ----
     if (q.op === "update") {
       if (!q.values || Array.isArray(q.values)) throw new HttpError(400, "values nädogry.");
       const set: Record<string, unknown> = {};
@@ -279,7 +287,6 @@ queryRouter.post("/", (req, res) => {
       const keys = Object.keys(set);
       if (!keys.length) return res.json({ data: null, error: null });
       if (!isAdmin(user)) {
-        // WITH CHECK: admin däl ulanyjy eýeçiligi başga tarapa geçirip bilmeýär
         if (t === "teams" && "coach_id" in set) throw forbidden();
         if (t === "team_players" && "team_id" in set && !ownsTeam(user, set.team_id)) throw forbidden();
         if (t === "profiles" && "username" in set) throw forbidden();
@@ -295,14 +302,245 @@ queryRouter.post("/", (req, res) => {
       return res.json({ data, error: null });
     }
 
-    // ---- DELETE ----
     const w = buildWhere("delete");
     if (!q.filters.length && !q.or) throw new HttpError(400, "Filtrsiz pozmak gadagan.");
     const r = db.prepare(`DELETE FROM "${t}"${w.sql}`).run(...w.params);
-    if (r.changes) emitChange(t);
+    if (Number(r.changes)) emitChange(t);
     return res.json({ data: null, error: null });
   } catch (e) {
     const he = friendlyError(e);
     return res.status(he.status).json({ data: null, error: { message: he.message } });
   }
+});
+
+// Dedicated endpoint for coach/admin to update sport league/bracket mode cleanly
+queryRouter.post("/sport-mode", (req, res) => {
+  const user = res.locals.user as AuthedUser;
+  if (!isStaff(user)) return res.status(403).json({ error: { message: "Diňe admin ýa-da trener üýtgedip biler." } });
+  const parsed = z
+    .object({
+      sport: z.enum(["voleybol", "mini_futbol", "shashka", "kusht", "stol_tennis"]),
+      mode: z.enum(["league", "bracket"]),
+      bracket_size: z.union([z.literal(2), z.literal(4), z.literal(6), z.literal(8)]).optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: { message: "Nädogry maglumat." } });
+
+  const row = db.prepare("SELECT id, sport_modes FROM app_settings LIMIT 1").get() as
+    | { id: string; sport_modes: string }
+    | undefined;
+  let current: Record<string, any> = {};
+  try {
+    current = row?.sport_modes ? JSON.parse(row.sport_modes) : {};
+  } catch {
+    current = {};
+  }
+  current[parsed.data.sport] = {
+    mode: parsed.data.mode,
+    bracket_size: parsed.data.bracket_size ?? current[parsed.data.sport]?.bracket_size ?? 8,
+  };
+  if (row) {
+    db.prepare("UPDATE app_settings SET sport_modes = ? WHERE id = ?").run(JSON.stringify(current), row.id);
+    emitChange("app_settings");
+  }
+  res.json({ ok: true, sport_modes: current });
+});
+
+// Atomic bracket generate/refresh endpoint
+queryRouter.post("/bracket/generate", (req, res) => {
+  const user = res.locals.user as AuthedUser;
+  if (!isStaff(user)) return res.status(403).json({ error: { message: "Diňe admin ýa-da trener shema düzüp biler." } });
+
+  const MatchPayload = z.object({
+    sport: z.enum(["voleybol", "mini_futbol", "shashka", "kusht", "stol_tennis"]),
+    season: z.string().trim().min(1).max(32).default("2025/2026"),
+    round_number: z.number().int().min(1).max(20),
+    team1_id: z.string().nullable().optional(),
+    team2_id: z.string().nullable().optional(),
+    player1_id: z.string().nullable().optional(),
+    player2_id: z.string().nullable().optional(),
+    match_date: z.string().trim().min(1).max(30),
+    match_time: z.string().trim().min(1).max(20),
+    duration_minutes: z.number().int().min(5).max(300).default(60),
+    venue: z.string().trim().min(1).max(120),
+    status: z.string().trim().default("planned"),
+    score1: z.number().int().nullable().optional(),
+    score2: z.number().int().nullable().optional(),
+    details: z.record(z.string(), z.unknown()).default({}),
+  });
+
+  const parsed = z
+    .object({
+      sport: z.enum(["voleybol", "mini_futbol", "shashka", "kusht", "stol_tennis"]),
+      season: z.string().trim().min(1).max(32).default("2025/2026"),
+      bracket_size: z.union([z.literal(2), z.literal(4), z.literal(6), z.literal(8)]),
+      matches: z.array(MatchPayload).min(1).max(16),
+    })
+    .safeParse(req.body);
+
+  if (!parsed.success) {
+    return res.status(400).json({ error: { message: "Shema maglumatlary nädogry." } });
+  }
+
+  const { sport, season, bracket_size, matches } = parsed.data;
+  try {
+    const tx = db.transaction(() => {
+      db.prepare(
+        `DELETE FROM matches
+         WHERE sport = ? AND season = ? AND json_extract(details, '$.stage') = 'bracket'`,
+      ).run(sport, season);
+
+      const ins = db.prepare(
+        `INSERT INTO matches (id, sport, season, round_number, team1_id, team2_id, player1_id, player2_id,
+                              match_date, match_time, duration_minutes, venue, status, score1, score2, details, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+
+      for (const m of matches) {
+        ins.run(
+          crypto.randomUUID(),
+          sport,
+          season,
+          m.round_number,
+          m.team1_id ?? null,
+          m.team2_id ?? null,
+          m.player1_id ?? null,
+          m.player2_id ?? null,
+          m.match_date,
+          m.match_time,
+          m.duration_minutes,
+          m.venue,
+          m.status,
+          m.score1 ?? null,
+          m.score2 ?? null,
+          JSON.stringify(m.details),
+          user.id,
+        );
+      }
+
+      const row = db.prepare("SELECT id, sport_modes FROM app_settings LIMIT 1").get() as
+        | { id: string; sport_modes: string }
+        | undefined;
+      let current: Record<string, any> = {};
+      try {
+        current = row?.sport_modes ? JSON.parse(row.sport_modes) : {};
+      } catch {
+        current = {};
+      }
+      current[sport] = { mode: "bracket", bracket_size };
+      if (row) {
+        db.prepare("UPDATE app_settings SET sport_modes = ? WHERE id = ?").run(JSON.stringify(current), row.id);
+      }
+    });
+    tx();
+    emitChange("matches");
+    emitChange("app_settings");
+    res.json({ ok: true, count: matches.length });
+  } catch (e: any) {
+    console.error("Bracket generate error:", e);
+    res.status(500).json({ error: { message: "Pleý-off shemasy döredilende ýalňyşlyk ýüze çykdy." } });
+  }
+});
+
+// Atomic bracket clear endpoint
+queryRouter.delete("/bracket/:sport", (req, res) => {
+  const user = res.locals.user as AuthedUser;
+  if (!isStaff(user)) return res.status(403).json({ error: { message: "Diňe admin ýa-da trener arassalap biler." } });
+  const sport = req.params.sport;
+  if (!["voleybol", "mini_futbol", "shashka", "kusht", "stol_tennis"].includes(sport)) {
+    return res.status(400).json({ error: { message: "Nädogry sport görnüşi." } });
+  }
+  const season = typeof req.query.season === "string" && req.query.season.trim() ? req.query.season.trim() : null;
+
+  const tx = db.transaction(() => {
+    const r = season
+      ? db
+          .prepare(
+            `DELETE FROM matches WHERE sport = ? AND season = ? AND json_extract(details, '$.stage') = 'bracket'`,
+          )
+          .run(sport, season)
+      : db
+          .prepare(`DELETE FROM matches WHERE sport = ? AND json_extract(details, '$.stage') = 'bracket'`)
+          .run(sport);
+
+    const row = db.prepare("SELECT id, sport_modes FROM app_settings LIMIT 1").get() as
+      | { id: string; sport_modes: string }
+      | undefined;
+    let current: Record<string, any> = {};
+    try {
+      current = row?.sport_modes ? JSON.parse(row.sport_modes) : {};
+    } catch {
+      current = {};
+    }
+    current[sport] = { mode: "league", bracket_size: current[sport]?.bracket_size ?? 8 };
+    if (row) {
+      db.prepare("UPDATE app_settings SET sport_modes = ? WHERE id = ?").run(JSON.stringify(current), row.id);
+    }
+    return Number(r.changes);
+  });
+
+  const deleted = tx();
+  emitChange("matches");
+  emitChange("app_settings");
+  res.json({ ok: true, deleted });
+});
+
+// Atomic bulk delete for data tables ("Select All")
+queryRouter.post("/bulk-delete", (req, res) => {
+  const user = res.locals.user as AuthedUser;
+  if (isGuest(user)) return res.status(403).json({ error: { message: "Myhman tertibinde pozup bolmaýar." } });
+  const parsed = z
+    .object({
+      table: z.enum(["matches", "teams", "team_players", "individual_registrations", "venues", "season_awards"]),
+      ids: z.array(z.string().min(1)).min(1).max(500),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: { message: "Nädogry sorag." } });
+
+  const { table, ids } = parsed.data;
+  if (table === "venues" && !isAdmin(user)) {
+    return res.status(403).json({ error: { message: "Diňe admin meýdançalary pozup biler." } });
+  }
+  if (!isStaff(user)) {
+    return res.status(403).json({ error: { message: "Diňe admin ýa-da trener pozup biler." } });
+  }
+
+  const placeholders = ids.map(() => "?").join(",");
+  const r = db.prepare(`DELETE FROM "${table}" WHERE id IN (${placeholders})`).run(...ids);
+  if (Number(r.changes)) emitChange(table);
+  res.json({ ok: true, deleted: Number(r.changes) });
+});
+
+// Toggle season completion status (active | completed)
+queryRouter.post("/season-status", (req, res) => {
+  const user = res.locals.user as AuthedUser;
+  if (!isStaff(user)) {
+    return res.status(403).json({ error: { message: "Diňe admin ýa-da trener möwsümi tamamlap biler." } });
+  }
+  const parsed = z
+    .object({
+      season: z.string().trim().min(1).max(32),
+      status: z.enum(["active", "completed"]),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: { message: "Nädogry möwsüm maglumaty." } });
+
+  const row = db.prepare("SELECT id, season_statuses FROM app_settings LIMIT 1").get() as
+    | { id: string; season_statuses?: string }
+    | undefined;
+  let current: Record<string, string> = {};
+  try {
+    current = row?.season_statuses ? JSON.parse(row.season_statuses) : {};
+  } catch {
+    current = {};
+  }
+  current[parsed.data.season] = parsed.data.status;
+  if (row) {
+    db.prepare("UPDATE app_settings SET season_statuses = ? WHERE id = ?").run(
+      JSON.stringify(current),
+      row.id,
+    );
+    emitChange("app_settings");
+  }
+  res.json({ ok: true, season_statuses: current });
 });

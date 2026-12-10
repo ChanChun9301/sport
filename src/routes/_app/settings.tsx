@@ -2,6 +2,7 @@ import { Navigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { db } from "@/lib/db";
 import { useAuth } from "@/lib/auth-context";
+import { uploadMedia } from "@/lib/media-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,8 +11,6 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 import { Settings as SettingsIcon, Building2, Trophy } from "lucide-react";
-
-
 
 type Settings = {
   id?: string;
@@ -45,25 +44,40 @@ function SettingsPage() {
   const [s, setS] = useState<Settings>(DEFAULTS);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [logoBusy, setLogoBusy] = useState(false);
+
   const canEdit = role === "admin";
 
-  if (!authLoading && role !== "admin") {
-    return <Navigate to="/dashboard" replace />;
-  }
-
   async function load() {
-    const { data } = await (db as any)
-      .from("app_settings")
-      .select("*")
-      .limit(1)
-      .maybeSingle();
+    const { data } = await (db as any).from("app_settings").select("*").limit(1).maybeSingle();
     if (data) setS({ ...DEFAULTS, ...(data as Settings) });
     setLoading(false);
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    if (role === "admin") {
+      load();
+    }
+  }, [role]);
+
+  if (!authLoading && role !== "admin") {
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  async function handleLogoUpload(file?: File) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) return toast.error("Diňe surat faýly saýlaň");
+    setLogoBusy(true);
+    try {
+      const res = await uploadMedia(file, { purpose: "logo" });
+      setS((prev) => ({ ...prev, logo_url: res.url }));
+      toast.success("Institut logotipi ýüklendi");
+    } catch (e: any) {
+      toast.error(e.message || "Logotip ýüklenmedi");
+    } finally {
+      setLogoBusy(false);
+    }
+  }
 
   async function save() {
     if (!s.id) return;
@@ -90,30 +104,23 @@ function SettingsPage() {
 
   if (loading) {
     return (
-      <div className="p-10 max-w-3xl space-y-6">
+      <div className="p-6 lg:p-10 max-w-3xl space-y-6">
         <Skeleton className="h-10 w-64" />
-        <Skeleton className="h-4 w-96" />
-        <Skeleton className="h-64 w-full rounded-xl" />
         <Skeleton className="h-64 w-full rounded-xl" />
       </div>
     );
   }
 
   return (
-    <div className="p-10 max-w-3xl space-y-8">
+    <div className="p-6 lg:p-10 max-w-3xl space-y-8">
       <div>
-        <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-widest text-muted-foreground font-semibold">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold text-primary">
           <SettingsIcon className="size-3.5" /> Sazlamalar
         </div>
-        <h1 className="mt-2 text-4xl font-bold tracking-tight">Ulgam sazlamalary</h1>
-        <p className="text-muted-foreground mt-2">
+        <h1 className="mt-1 text-3xl lg:text-4xl font-bold tracking-tight">Ulgam sazlamalary</h1>
+        <p className="text-muted-foreground mt-1.5">
           Institutyň esasy maglumatlary we ligalaryň umumy düzgünleri.
         </p>
-        {!canEdit && (
-          <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">
-            Diňe admin sazlamalary üýtgedip biler.
-          </p>
-        )}
       </div>
 
       <Card>
@@ -121,11 +128,11 @@ function SettingsPage() {
           <CardTitle className="flex items-center gap-2">
             <Building2 className="size-5 text-primary" /> Institut maglumatlary
           </CardTitle>
-          <CardDescription>Atlandyrma, möwsüm we kontaktlar</CardDescription>
+          <CardDescription>Atlandyrma, möwsüm, logotip we kontaktlar</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
               <Label>Institutyň doly ady</Label>
               <Input
                 value={s.institute_name}
@@ -133,7 +140,7 @@ function SettingsPage() {
                 disabled={!canEdit}
               />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label>Möwsüm</Label>
               <Input
                 value={s.season}
@@ -143,8 +150,8 @@ function SettingsPage() {
               />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
               <Label>Kontakt e-poçta</Label>
               <Input
                 value={s.contact_email ?? ""}
@@ -152,7 +159,7 @@ function SettingsPage() {
                 disabled={!canEdit}
               />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label>Telefon</Label>
               <Input
                 value={s.contact_phone ?? ""}
@@ -161,7 +168,7 @@ function SettingsPage() {
               />
             </div>
           </div>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <Label>Salgy</Label>
             <Input
               value={s.address ?? ""}
@@ -170,13 +177,22 @@ function SettingsPage() {
             />
           </div>
           <div className="space-y-2">
-            <Label>Logotipiň URL salgysy</Label>
-            <Input
-              value={s.logo_url ?? ""}
-              onChange={(e) => setS({ ...s, logo_url: e.target.value })}
-              disabled={!canEdit}
-              placeholder="https://..."
-            />
+            <Label>Institutyň logotipi (faýl)</Label>
+            <div className="flex items-center gap-4">
+              {s.logo_url && (
+                <img
+                  src={s.logo_url}
+                  alt="Institut logotipi"
+                  className="size-14 rounded-xl object-contain border p-1 shrink-0"
+                />
+              )}
+              <Input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                disabled={!canEdit || logoBusy}
+                onChange={(e) => void handleLogoUpload(e.target.files?.[0])}
+              />
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -189,47 +205,41 @@ function SettingsPage() {
           <CardDescription>Oýun wagty, set sany we umumy düzgünler</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-3 gap-4">
-            <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
               <Label>Oýun dowamlylygy (min)</Label>
               <Input
                 type="number"
                 min={10}
                 value={s.match_duration_minutes}
-                onChange={(e) =>
-                  setS({ ...s, match_duration_minutes: Number(e.target.value) || 60 })
-                }
+                onChange={(e) => setS({ ...s, match_duration_minutes: Number(e.target.value) || 60 })}
                 disabled={!canEdit}
               />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label>Woleýbol — Best of</Label>
               <Input
                 type="number"
                 min={1}
                 max={7}
                 value={s.volleyball_best_of}
-                onChange={(e) =>
-                  setS({ ...s, volleyball_best_of: Number(e.target.value) || 5 })
-                }
+                onChange={(e) => setS({ ...s, volleyball_best_of: Number(e.target.value) || 5 })}
                 disabled={!canEdit}
               />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label>Stol tennisi — Best of</Label>
               <Input
                 type="number"
                 min={1}
                 max={9}
                 value={s.table_tennis_best_of}
-                onChange={(e) =>
-                  setS({ ...s, table_tennis_best_of: Number(e.target.value) || 5 })
-                }
+                onChange={(e) => setS({ ...s, table_tennis_best_of: Number(e.target.value) || 5 })}
                 disabled={!canEdit}
               />
             </div>
           </div>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <Label>Liganyň düzgünleri</Label>
             <Textarea
               rows={5}
@@ -252,6 +262,5 @@ function SettingsPage() {
     </div>
   );
 }
-
 
 export default SettingsPage;

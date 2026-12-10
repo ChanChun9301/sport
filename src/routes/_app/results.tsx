@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/db";
+import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
-import { SPORT_LABELS, TEAM_SPORTS } from "@/lib/sports";
+import { DEFAULT_SEASONS, SPORT_LABELS } from "@/lib/sports";
 import type { SportKind } from "@/lib/schedule-generator";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import {
+  MatchLineupEditor,
+  MatchMvpPicker,
+  type ClubPlayerLite,
+  type MatchLineups,
+  type MatchMvpValue,
+} from "@/components/match-extras-editor";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -31,13 +41,12 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { Trophy, Pencil, Plus, Trash2 } from "lucide-react";
-
-
+import { Trophy, Pencil, Trash2 } from "lucide-react";
 
 type Match = {
   id: string;
   sport: SportKind;
+  season?: string;
   round_number: number;
   match_date: string;
   match_time: string;
@@ -66,73 +75,133 @@ function ResultsPage() {
   const [matches, setMatches] = useState<Match[]>([]);
   const [teams, setTeams] = useState<Record<string, string>>({});
   const [players, setPlayers] = useState<Record<string, string>>({});
+  const [clubPlayers, setClubPlayers] = useState<ClubPlayerLite[]>([]);
   const [sportFilter, setSportFilter] = useState<string>("all");
+  const [seasonFilter, setSeasonFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<"date_desc" | "date_asc" | "name_asc" | "name_desc" | "round_asc">("date_desc");
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<Match | null>(null);
   const [loading, setLoading] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmDelete, setConfirmDelete] = useState<string[] | null>(null);
 
   const load = async () => {
     setLoading(true);
-    const [m, t, p] = await Promise.all([
-      db.from("matches").select("*").order("match_date").order("match_time"),
+    const [m, t, p, cp] = await Promise.all([
+      db.from("matches").select("*").order("match_date", { ascending: false }).order("match_time"),
       db.from("teams").select("id,name"),
       db.from("individual_registrations").select("id,full_name"),
+      db.from("team_players").select("id,team_id,full_name,sport,position,jersey_number").order("full_name"),
     ]);
     if (m.data) setMatches(m.data as any);
     if (t.data) setTeams(Object.fromEntries(t.data.map((x: any) => [x.id, x.name])));
     if (p.data) setPlayers(Object.fromEntries(p.data.map((x: any) => [x.id, x.full_name])));
+    if (cp.data) setClubPlayers(cp.data as ClubPlayerLite[]);
     setLoading(false);
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    const off = db.subscribe(["matches", "teams", "team_players"], () => load());
+    return off;
+  }, []);
+
+  const seasons = useMemo(() => {
+    const set = new Set<string>(DEFAULT_SEASONS);
+    matches.forEach((m) => m.season && set.add(m.season));
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [matches]);
 
   const nameFor = (m: Match, side: 1 | 2) => {
-    const isTeam = (TEAM_SPORTS as readonly string[]).includes(m.sport);
-    const id = side === 1 ? (isTeam ? m.team1_id : m.player1_id) : (isTeam ? m.team2_id : m.player2_id);
-    if (!id) return "—";
-    return (isTeam ? teams[id] : players[id]) ?? "—";
+    const tid = side === 1 ? m.team1_id : m.team2_id;
+    const pid = side === 1 ? m.player1_id : m.player2_id;
+    const board = side === 1 ? m.details?.player1_name : m.details?.player2_name;
+    if (tid) {
+      const base = teams[tid] ?? "—";
+      return board ? `${base} (${board})` : base;
+    }
+    if (pid) return players[pid] ?? "—";
+    return "—";
   };
 
-  const filtered = useMemo(() => matches.filter(m => {
-    if (sportFilter !== "all" && m.sport !== sportFilter) return false;
-    if (statusFilter !== "all" && m.status !== statusFilter) return false;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      const n1 = nameFor(m, 1).toLowerCase();
-      const n2 = nameFor(m, 2).toLowerCase();
-      if (!n1.includes(q) && !n2.includes(q)) return false;
-    }
-    return true;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [matches, sportFilter, statusFilter, search, teams, players]);
+  const filtered = useMemo(() => {
+    const list = matches.filter((m) => {
+      if (sportFilter !== "all" && m.sport !== sportFilter) return false;
+      if (seasonFilter !== "all" && (m.season ?? DEFAULT_SEASONS[0]) !== seasonFilter) return false;
+      if (statusFilter !== "all" && m.status !== statusFilter) return false;
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        const n1 = nameFor(m, 1).toLowerCase();
+        const n2 = nameFor(m, 2).toLowerCase();
+        if (!n1.includes(q) && !n2.includes(q)) return false;
+      }
+      return true;
+    });
+    if (sortBy === "date_desc") return list;
+    return [...list].sort((a, b) => {
+      if (sortBy === "date_asc") return a.match_date.localeCompare(b.match_date);
+      if (sortBy === "round_asc") return a.round_number - b.round_number;
+      if (sortBy === "name_asc") {
+        return nameFor(a, 1).localeCompare(nameFor(b, 1), "tk", { sensitivity: "base" });
+      }
+      if (sortBy === "name_desc") {
+        return nameFor(b, 1).localeCompare(nameFor(a, 1), "tk", { sensitivity: "base" });
+      }
+      return 0;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matches, sportFilter, seasonFilter, statusFilter, search, teams, players, sortBy]);
 
-  const handleDelete = async (id: string) => {
-    if (!confirm("Bu oýny pozmaly?")) return;
-    const { error } = await db.from("matches").delete().eq("id", id);
-    if (error) toast.error(error.message);
-    else { toast.success("Pozuldy"); load(); }
+  const allSelected = filtered.length > 0 && filtered.every((m) => selectedIds.includes(m.id));
+
+  const executeDelete = async () => {
+    if (!confirmDelete || confirmDelete.length === 0) return;
+    const ids = confirmDelete;
+    setConfirmDelete(null);
+    const res = await apiFetch("/api/db/bulk-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ table: "matches", ids }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) return toast.error(body?.error?.message ?? "Pozup bolmady");
+    toast.success(`${body?.deleted ?? ids.length} oýun pozuldy`);
+    setSelectedIds([]);
+    load();
   };
 
   return (
-    <div className="p-10 space-y-6">
+    <div className="p-6 lg:p-10 space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-4xl font-bold tracking-tight flex items-center gap-3">
+          <h1 className="text-3xl lg:text-4xl font-bold tracking-tight flex items-center gap-3">
             <Trophy className="size-8 text-primary" />
-            Netijeler
+            Netijeler we Möwsüm taryhy
           </h1>
-          <p className="text-muted-foreground mt-2">
-            Oýun netijelerini halkara düzgünlerine laýyklykda giriz.
+          <p className="text-muted-foreground mt-1.5">
+            Öňki we häzirki möwsümdäki oýunlaryň netijelerini halkara düzgünlerine laýyklykda gör we täzele.
           </p>
         </div>
       </div>
 
       <div className="flex gap-3 items-end flex-wrap">
         <div className="space-y-1">
+          <Label className="text-xs">Möwsüm</Label>
+          <Select value={seasonFilter} onValueChange={setSeasonFilter}>
+            <SelectTrigger className="w-[155px]"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Ähli möwsümler</SelectItem>
+              {seasons.map((s) => (
+                <SelectItem key={s} value={s}>{s}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1">
           <Label className="text-xs">Sport</Label>
           <Select value={sportFilter} onValueChange={setSportFilter}>
-            <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-[165px]"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Hemmesi</SelectItem>
               {Object.entries(SPORT_LABELS).map(([k, v]) => (
@@ -144,7 +213,7 @@ function ResultsPage() {
         <div className="space-y-1">
           <Label className="text-xs">Status</Label>
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-[165px]"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Hemmesi</SelectItem>
               {Object.entries(STATUS_LABEL).map(([k, v]) => (
@@ -161,41 +230,127 @@ function ResultsPage() {
             placeholder="Komanda ýa-da oýunçy boýunça..."
           />
         </div>
+        <div className="space-y-1">
+          <Label className="text-xs">Tertiple</Label>
+          <Select value={sortBy} onValueChange={(v) => setSortBy(v as any)}>
+            <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="date_desc">Täze seneler öňde</SelectItem>
+              <SelectItem value="date_asc">Köne seneler öňde</SelectItem>
+              <SelectItem value="name_asc">A–Z (Komandalar)</SelectItem>
+              <SelectItem value="name_desc">Z–A (Komandalar)</SelectItem>
+              <SelectItem value="round_asc">Tur boýunça</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <div className="ml-auto text-sm text-muted-foreground">
-          Jemi: <span className="font-semibold">{filtered.length}</span> oýun
+          Jemi: <span className="font-semibold tabular-nums">{filtered.length}</span> oýun
         </div>
       </div>
 
+      {canEdit && selectedIds.length > 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-primary/40 bg-primary/5 px-4 py-2.5 text-sm">
+          <span>
+            Saýlanan: <strong>{selectedIds.length}</strong> oýun
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="destructive"
+              className="gap-1.5"
+              onClick={() => setConfirmDelete(selectedIds)}
+            >
+              <Trash2 className="size-3.5" /> Saýlananlary poz
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setSelectedIds([])}>
+              Arassala
+            </Button>
+          </div>
+        </div>
+      )}
 
-      <div className="rounded-2xl border bg-card overflow-hidden">
+      <div className="rounded-2xl border bg-card overflow-x-auto">
         <Table>
           <TableHeader>
             <TableRow>
+              {canEdit && (
+                <TableHead className="w-10">
+                  <Checkbox
+                    checked={allSelected}
+                    onCheckedChange={(chk) =>
+                      setSelectedIds(chk ? filtered.map((m) => m.id) : [])
+                    }
+                    aria-label="Ählisini saýla"
+                  />
+                </TableHead>
+              )}
+              <TableHead>Möwsüm</TableHead>
               <TableHead>Sene</TableHead>
               <TableHead>Sport</TableHead>
               <TableHead>Tur</TableHead>
               <TableHead>Oýun</TableHead>
               <TableHead className="text-center">Hasap</TableHead>
               <TableHead>Status</TableHead>
-              <TableHead className="text-right">Hereketler</TableHead>
+              {canEdit && <TableHead className="text-right">Hereketler</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
-              <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">Ýüklenýär…</TableCell></TableRow>
+              <TableRow><TableCell colSpan={canEdit ? 9 : 7} className="text-center py-8 text-muted-foreground">Ýüklenýär…</TableCell></TableRow>
             ) : filtered.length === 0 ? (
-              <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">Oýun ýok</TableCell></TableRow>
-            ) : filtered.map(m => (
+              <TableRow><TableCell colSpan={canEdit ? 9 : 7} className="text-center py-8 text-muted-foreground">Oýun ýok</TableCell></TableRow>
+            ) : filtered.map((m) => (
               <TableRow key={m.id}>
-                <TableCell className="font-mono text-xs">
-                  {m.match_date}<br /><span className="text-muted-foreground">{m.match_time?.slice(0,5)}</span>
+                {canEdit && (
+                  <TableCell>
+                    <Checkbox
+                      checked={selectedIds.includes(m.id)}
+                      onCheckedChange={(chk) =>
+                        setSelectedIds((prev) =>
+                          chk ? [...prev, m.id] : prev.filter((x) => x !== m.id),
+                        )
+                      }
+                      aria-label="Oýny saýla"
+                    />
+                  </TableCell>
+                )}
+                <TableCell className="font-mono text-xs text-muted-foreground">
+                  {m.season ?? DEFAULT_SEASONS[0]}
+                </TableCell>
+                <TableCell className="font-mono text-xs whitespace-nowrap">
+                  {m.match_date}<br /><span className="text-muted-foreground">{m.match_time?.slice(0, 5)}</span>
                 </TableCell>
                 <TableCell><Badge variant="secondary">{SPORT_LABELS[m.sport]}</Badge></TableCell>
                 <TableCell className="text-center">{m.round_number}</TableCell>
                 <TableCell className="font-medium">
-                  {nameFor(m, 1)} <span className="text-muted-foreground">vs</span> {nameFor(m, 2)}
+                  <div>
+                    {nameFor(m, 1)} <span className="text-muted-foreground">vs</span> {nameFor(m, 2)}
+                  </div>
+                  {(m.details?.mvp_player_name ||
+                    m.details?.lineups?.team1?.length > 0 ||
+                    m.details?.lineups?.team2?.length > 0) && (
+                    <div className="text-[11px] text-muted-foreground mt-0.5 truncate max-w-[340px]">
+                      {m.details?.mvp_player_name && (
+                        <span className="text-primary font-semibold">
+                          MVP: {m.details.mvp_player_name}
+                        </span>
+                      )}
+                      {m.details?.mvp_player_name &&
+                        (m.details?.lineups?.team1?.length > 0 || m.details?.lineups?.team2?.length > 0) && (
+                          <span> · </span>
+                        )}
+                      {(m.details?.lineups?.team1?.length > 0 || m.details?.lineups?.team2?.length > 0) && (
+                        <span>
+                          Pozisiýalar:{" "}
+                          {(m.details?.lineups?.team1?.length ?? 0) +
+                            (m.details?.lineups?.team2?.length ?? 0)}{" "}
+                          oýunçy
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </TableCell>
-                <TableCell className="text-center font-bold">
+                <TableCell className="text-center font-bold tabular-nums">
                   {m.status === "completed"
                     ? `${m.score1 ?? 0} : ${m.score2 ?? 0}`
                     : "—"}
@@ -205,18 +360,18 @@ function ResultsPage() {
                     {STATUS_LABEL[m.status] ?? m.status}
                   </Badge>
                 </TableCell>
-                <TableCell className="text-right">
-                  {canEdit && (
+                {canEdit && (
+                  <TableCell className="text-right">
                     <div className="flex justify-end gap-1">
                       <Button size="sm" variant="ghost" onClick={() => setEditing(m)}>
                         <Pencil className="size-3.5" /> Netije
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => handleDelete(m.id)}>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmDelete([m.id])}>
                         <Trash2 className="size-3.5 text-destructive" />
                       </Button>
                     </div>
-                  )}
-                </TableCell>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>
@@ -228,10 +383,23 @@ function ResultsPage() {
           match={editing}
           name1={nameFor(editing, 1)}
           name2={nameFor(editing, 2)}
+          team1Name={editing.team1_id ? (teams[editing.team1_id] ?? nameFor(editing, 1)) : nameFor(editing, 1)}
+          team2Name={editing.team2_id ? (teams[editing.team2_id] ?? nameFor(editing, 2)) : nameFor(editing, 2)}
+          clubPlayers={clubPlayers}
           onClose={() => setEditing(null)}
           onSaved={() => { setEditing(null); load(); }}
         />
       )}
+
+      <ConfirmDialog
+        open={!!confirmDelete}
+        onOpenChange={(o) => !o && setConfirmDelete(null)}
+        title="Oýunlary pozmalymy?"
+        description="Saýlanan oýun netijeleri pozular."
+        confirmLabel="Poz"
+        destructive
+        onConfirm={() => void executeDelete()}
+      />
     </div>
   );
 }
@@ -239,22 +407,100 @@ function ResultsPage() {
 // =============== Result Dialogs ===============
 
 function ResultDialog({
-  match, name1, name2, onClose, onSaved,
-}: { match: Match; name1: string; name2: string; onClose: () => void; onSaved: () => void }) {
+  match,
+  name1,
+  name2,
+  team1Name,
+  team2Name,
+  clubPlayers,
+  onClose,
+  onSaved,
+}: {
+  match: Match;
+  name1: string;
+  name2: string;
+  team1Name: string;
+  team2Name: string;
+  clubPlayers: ClubPlayerLite[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [mvp, setMvp] = useState<MatchMvpValue>({
+    mvp_player_id: match.details?.mvp_player_id ?? null,
+    mvp_player_name: match.details?.mvp_player_name ?? "",
+    mvp_team_id: match.details?.mvp_team_id ?? null,
+    mvp_note: match.details?.mvp_note ?? "",
+  });
+
+  const [lineups, setLineups] = useState<MatchLineups>({
+    team1: Array.isArray(match.details?.lineups?.team1) ? match.details.lineups.team1 : [],
+    team2: Array.isArray(match.details?.lineups?.team2) ? match.details.lineups.team2 : [],
+  });
+
+  const extraDetails = {
+    mvp_player_id: mvp.mvp_player_id || null,
+    mvp_player_name: mvp.mvp_player_name.trim() || null,
+    mvp_team_id: mvp.mvp_team_id || null,
+    mvp_team_name:
+      mvp.mvp_team_id === match.team1_id
+        ? team1Name
+        : mvp.mvp_team_id === match.team2_id
+          ? team2Name
+          : null,
+    mvp_note: mvp.mvp_note?.trim() || null,
+    lineups: {
+      team1: lineups.team1.filter((s) => s.player_name.trim()),
+      team2: lineups.team2.filter((s) => s.player_name.trim()),
+    },
+  };
+
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Netije giriz — {SPORT_LABELS[match.sport]}</DialogTitle>
+          <DialogTitle>Netije, Iň gowy oýunçy we Pozisiýalar — {SPORT_LABELS[match.sport]}</DialogTitle>
           <DialogDescription>
             <span className="font-semibold">{name1}</span> vs <span className="font-semibold">{name2}</span>
             {" · "}Tur {match.round_number} · {match.match_date}
           </DialogDescription>
         </DialogHeader>
-        {match.sport === "voleybol" && <VolleyballForm match={match} name1={name1} name2={name2} onSaved={onSaved} />}
-        {match.sport === "mini_futbol" && <FutsalForm match={match} name1={name1} name2={name2} onSaved={onSaved} />}
-        {match.sport === "stol_tennis" && <TableTennisForm match={match} name1={name1} name2={name2} onSaved={onSaved} />}
-        {(match.sport === "kusht" || match.sport === "shashka") && <ChessLikeForm match={match} name1={name1} name2={name2} onSaved={onSaved} />}
+
+        <div className="space-y-4">
+          <MatchMvpPicker
+            sport={match.sport}
+            team1Id={match.team1_id}
+            team2Id={match.team2_id}
+            team1Name={team1Name}
+            team2Name={team2Name}
+            clubPlayers={clubPlayers}
+            value={mvp}
+            onChange={setMvp}
+          />
+
+          <MatchLineupEditor
+            sport={match.sport}
+            team1Id={match.team1_id}
+            team2Id={match.team2_id}
+            team1Name={team1Name}
+            team2Name={team2Name}
+            clubPlayers={clubPlayers}
+            value={lineups}
+            onChange={setLineups}
+          />
+
+          {match.sport === "voleybol" && (
+            <VolleyballForm match={match} name1={name1} name2={name2} extraDetails={extraDetails} onSaved={onSaved} />
+          )}
+          {match.sport === "mini_futbol" && (
+            <FutsalForm match={match} name1={name1} name2={name2} extraDetails={extraDetails} onSaved={onSaved} />
+          )}
+          {match.sport === "stol_tennis" && (
+            <TableTennisForm match={match} name1={name1} name2={name2} extraDetails={extraDetails} onSaved={onSaved} />
+          )}
+          {(match.sport === "kusht" || match.sport === "shashka") && (
+            <ChessLikeForm match={match} name1={name1} name2={name2} extraDetails={extraDetails} onSaved={onSaved} />
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );
@@ -267,7 +513,7 @@ async function saveMatch(id: string, payload: any) {
   return true;
 }
 
-function VolleyballForm({ match, name1, name2, onSaved }: any) {
+function VolleyballForm({ match, name1, name2, extraDetails, onSaved }: any) {
   const [bestOf, setBestOf] = useState<3 | 5>((match.details?.bestOf ?? 5) as any);
   const initialSets = (match.details?.sets ?? []) as Array<{ a: number; b: number }>;
   const [sets, setSets] = useState<Array<{ a: string; b: string }>>(
@@ -305,7 +551,7 @@ function VolleyballForm({ match, name1, name2, onSaved }: any) {
       score1: computed.s1,
       score2: computed.s2,
       status: "completed",
-      details: { bestOf, sets: computed.cleanSets },
+      details: { ...(match.details ?? {}), ...extraDetails, bestOf, sets: computed.cleanSets },
     });
     if (ok) onSaved();
   };
@@ -353,8 +599,7 @@ function VolleyballForm({ match, name1, name2, onSaved }: any) {
   );
 }
 
-function FutsalForm({ match, name1, name2, onSaved }: any) {
-  const isTeam = true;
+function FutsalForm({ match, name1, name2, extraDetails, onSaved }: any) {
   const [g1, setG1] = useState(String(match.score1 ?? ""));
   const [g2, setG2] = useState(String(match.score2 ?? ""));
   const d = match.details ?? {};
@@ -372,6 +617,8 @@ function FutsalForm({ match, name1, name2, onSaved }: any) {
       score1: s1, score2: s2,
       status: "completed",
       details: {
+        ...(match.details ?? {}),
+        ...extraDetails,
         yellow1: +yellow1, yellow2: +yellow2,
         red1: +red1, red2: +red2,
         own1: +own1, own2: +own2,
@@ -404,7 +651,7 @@ function FutsalForm({ match, name1, name2, onSaved }: any) {
   );
 }
 
-function TableTennisForm({ match, name1, name2, onSaved }: any) {
+function TableTennisForm({ match, name1, name2, extraDetails, onSaved }: any) {
   const [bestOf, setBestOf] = useState<5 | 7>((match.details?.bestOf ?? 5) as any);
   const initial = (match.details?.games ?? []) as Array<{ a: number; b: number }>;
   const [games, setGames] = useState<Array<{ a: string; b: string }>>(
@@ -441,7 +688,7 @@ function TableTennisForm({ match, name1, name2, onSaved }: any) {
     const ok = await saveMatch(match.id, {
       score1: computed.s1, score2: computed.s2,
       status: "completed",
-      details: { bestOf, games: computed.clean },
+      details: { ...(match.details ?? {}), ...extraDetails, bestOf, games: computed.clean },
     });
     if (ok) onSaved();
   };
@@ -462,7 +709,7 @@ function TableTennisForm({ match, name1, name2, onSaved }: any) {
 
       <div className="rounded-xl border bg-muted/30 p-4">
         <div className="grid grid-cols-[1fr_repeat(7,minmax(0,70px))] gap-2 items-center">
-          <div className="text-xs font-medium text-muted-foreground">Oýunçy</div>
+          <div className="text-xs font-medium text-muted-foreground">Gatnaşyjy</div>
           {Array.from({ length: bestOf }).map((_, i) => (
             <div key={i} className="text-xs font-medium text-muted-foreground text-center">G{i + 1}</div>
           ))}
@@ -487,17 +734,17 @@ function TableTennisForm({ match, name1, name2, onSaved }: any) {
   );
 }
 
-function ChessLikeForm({ match, name1, name2, onSaved }: any) {
+function ChessLikeForm({ match, name1, name2, extraDetails, onSaved }: any) {
   const [result, setResult] = useState<"p1" | "draw" | "p2" | "">(match.details?.result ?? "");
 
   const submit = async () => {
     if (!result) { toast.error("Netijäni saýla"); return; }
-    const score1 = result === "p1" ? 1 : result === "draw" ? 0 : 0;
-    const score2 = result === "p2" ? 1 : result === "draw" ? 0 : 0;
+    const score1 = result === "p1" ? 1 : 0;
+    const score2 = result === "p2" ? 1 : 0;
     const ok = await saveMatch(match.id, {
       score1, score2,
       status: "completed",
-      details: { result },
+      details: { ...(match.details ?? {}), ...extraDetails, result },
     });
     if (ok) onSaved();
   };
@@ -510,7 +757,7 @@ function ChessLikeForm({ match, name1, name2, onSaved }: any) {
         result === v ? "border-primary bg-primary/10 ring-2 ring-primary/30" : "border-border hover:border-primary/50"
       }`}
     >
-      <div className="text-2xl font-bold mb-1">{label}</div>
+      <div className="text-lg font-bold mb-1">{label}</div>
     </button>
   );
 
@@ -545,6 +792,5 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
     </div>
   );
 }
-
 
 export default ResultsPage;
