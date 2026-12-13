@@ -2,10 +2,12 @@ import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
+import multer from "multer";
 import { adminRouter } from "./server/admin";
 import { attachUser, authRouter, requireAuth } from "./server/auth";
 import { announcementsRouter, suggestionsRouter } from "./server/community";
 import { PORT, DATABASE_PATH } from "./server/config";
+import { closeDb } from "./server/db";
 import { addClient } from "./server/events";
 import { queryRouter } from "./server/query";
 import { mediaRouter } from "./server/media";
@@ -81,11 +83,12 @@ async function startServer() {
     }),
   );
 
-  app.get("/api/events", requireAuth, (req, res) => {
+  app.get("/api/events", requireAuth, (_req, res) => {
     res.set({
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     });
     res.flushHeaders();
     res.write(": connected\n\n");
@@ -110,13 +113,33 @@ async function startServer() {
   }
 
   app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({ error: { message: "Faýl ölçegi 250 MB-dan uly bolmaly däl." } });
+      }
+      return res.status(400).json({ error: { message: "Faýl ýükleme talaby nädogry." } });
+    }
     console.error(err);
     res.status(500).json({ error: { message: "Serwer ýalňyşlygy." } });
   });
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Sport ulgamy işleýär: http://0.0.0.0:${PORT} (SQLite: ${DATABASE_PATH})`);
   });
+
+  const shutdown = () => {
+    server.close(() => {
+      closeDb();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      closeDb();
+      process.exit(0);
+    }, 5000).unref();
+  };
+
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 }
 
 startServer().catch((err) => {

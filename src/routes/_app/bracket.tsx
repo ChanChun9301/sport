@@ -5,7 +5,12 @@ import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
 import { DEFAULT_SEASONS, SPORT_LABELS, teamParticipatesIn } from "@/lib/sports";
 import type { SportKind } from "@/lib/schedule-generator";
-import { computeMatchMvps, computeStandings, type MatchLite } from "@/lib/standings";
+import {
+  computeMatchMvps,
+  computeStandings,
+  computeTopScorers,
+  type MatchLite,
+} from "@/lib/standings";
 import {
   buildBracketPayloads,
   getMatchWinnerId,
@@ -17,11 +22,14 @@ import {
   type BracketSize,
 } from "@/lib/bracket";
 import {
+  buildAnalyticsSummary,
+  buildBracketExportSummary,
   exportSeasonReportDocx,
   exportSeasonReportPdf,
   type SeasonReportPayload,
 } from "@/lib/export-report";
 import { LeagueBracket } from "@/components/league-bracket";
+import { ReportExportDialog } from "@/components/report-export-dialog";
 import {
   MatchLineupEditor,
   MatchMvpPicker,
@@ -62,19 +70,34 @@ import {
 import { toast } from "sonner";
 import {
   Award,
+  BarChart3,
   CheckCircle2,
   Download,
   FileText,
+  Flame,
   GitBranch,
   Medal,
   Plus,
   RefreshCw,
   Search,
+  Shield,
   Star,
   Table2,
   Trash2,
+  TrendingUp,
   Trophy,
 } from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 const BRACKET_SIZES: BracketSize[] = [8, 6, 4, 2];
 
@@ -326,6 +349,42 @@ function BracketPage() {
     });
   }, [fullStandingsRows, leagueSearch, leagueStatusFilter, leagueSortBy]);
 
+  const tournamentAnalytics = useMemo(() => {
+    const activeRows = fullStandingsRows.map((x) => x.row).filter((r) => r.played > 0);
+    const completedMatches = standingsSourceMatches.filter((m) => m.status === "completed");
+    const totalScored = activeRows.reduce((sum, r) => sum + r.pointsFor, 0);
+    const avgPerMatch =
+      completedMatches.length > 0 ? Math.round((totalScored / completedMatches.length) * 10) / 10 : 0;
+
+    const bestAttack = [...activeRows].sort((a, b) => b.pointsFor - a.pointsFor)[0] ?? null;
+    const bestDefense =
+      [...activeRows].sort((a, b) => a.pointsAgainst - b.pointsAgainst || b.played - a.played)[0] ?? null;
+    const bestDiff = [...activeRows].sort((a, b) => b.diff - a.diff || b.points - a.points)[0] ?? null;
+
+    const chartData = [...activeRows]
+      .sort((a, b) => b.diff - a.diff || b.points - a.points)
+      .slice(0, 10)
+      .map((r) => ({
+        name: r.name.length > 14 ? `${r.name.slice(0, 13)}…` : r.name,
+        fullName: r.name,
+        diff: r.diff,
+        scored: r.pointsFor,
+        conceded: r.pointsAgainst,
+        points: r.points,
+        winRate: r.winRate,
+      }));
+
+    return {
+      completedCount: completedMatches.length,
+      totalScored,
+      avgPerMatch,
+      bestAttack,
+      bestDefense,
+      bestDiff,
+      chartData,
+    };
+  }, [fullStandingsRows, standingsSourceMatches]);
+
   const previewBracketMatches = useMemo<BracketMatch[]>(() => {
     if (savedBracketMatches.length > 0 || sportParticipants.length < 2) return [];
     const payloads = buildBracketPayloads(sport, selectedSize, orderedParticipants, {
@@ -368,6 +427,15 @@ function BracketPage() {
   const matchMvpLeaders = useMemo(
     () =>
       computeMatchMvps(
+        seasonSportMatches as MatchLite[],
+        (id) => participantsMap[id]?.name ?? allTeamNamesMap[id] ?? "—",
+      ),
+    [seasonSportMatches, participantsMap, allTeamNamesMap],
+  );
+
+  const topScorers = useMemo(
+    () =>
+      computeTopScorers(
         seasonSportMatches as MatchLite[],
         (id) => participantsMap[id]?.name ?? allTeamNamesMap[id] ?? "—",
       ),
@@ -455,13 +523,18 @@ function BracketPage() {
   }
 
   function buildExportPayload(): SeasonReportPayload {
+    const standingsRows = filteredStandingsRows.map((r) => r.row);
+    const lookupName = (id: string) => participantsMap[id]?.name ?? allTeamNamesMap[id] ?? "—";
     return {
       title: `"Sport" ulgamy — Möwsüm we Liga hasabaty`,
       subtitle: `${SPORT_LABELS[sport]} · Aýlawly liga we Pleý-off`,
       season,
       sportLabel: SPORT_LABELS[sport],
       seasonCompleted: isSeasonCompleted,
-      standings: filteredStandingsRows.map((r) => r.row),
+      standings: standingsRows,
+      topScorers,
+      bracket: buildBracketExportSummary(savedBracketMatches, lookupName, selectedSize),
+      analytics: buildAnalyticsSummary(standingsRows, standingsSourceMatches),
       awards: filteredSeasonAwards,
       matchMvps: matchMvpLeaders,
       matches: seasonSportMatches.map((m) => ({
@@ -681,7 +754,7 @@ function BracketPage() {
             Liga, Utuk hasaplaýjy we Pleý-off shemasy
           </h1>
           <p className="text-muted-foreground mt-1.5">
-            Awtomatiki utuk hasaplamasy, filtrleme, oýnuň we möwsümiň iň gowy oýunçylary hem-de PDF/DOCX eksport.
+            Awtomatiki utuk hasaplamasy, filtrleme, oýnuň we möwsümiň iň gowy oýunçylary hem-de PDF/DOCX/CSV hasabat eksporty.
           </p>
         </div>
 
@@ -719,6 +792,7 @@ function BracketPage() {
             <FileText className="size-3.5 text-primary" />
             {exporting === "docx" ? "DOCX..." : "DOCX"}
           </Button>
+          <ReportExportDialog buildPayload={buildExportPayload} buttonLabel="Hasabat eksporty" />
 
           <Button asChild variant="outline" size="sm" className="gap-1.5 whitespace-nowrap">
             <Link to="/stats">
@@ -1138,7 +1212,11 @@ function BracketPage() {
                   <TableHead className="text-center">Ýeňiş</TableHead>
                   <TableHead className="text-center">Deň</TableHead>
                   <TableHead className="text-center">Ýeňliş</TableHead>
+                  <TableHead className="text-center">
+                    {sport === "voleybol" ? "Setler (F:G)" : sport === "mini_futbol" ? "Gol (A:G)" : "Hasap (F:G)"}
+                  </TableHead>
                   <TableHead className="text-center">Tapawut</TableHead>
+                  <TableHead className="text-center">Ýeňiş %</TableHead>
                   <TableHead className="text-center">Utuk</TableHead>
                   <TableHead className="text-center">Reýting</TableHead>
                   <TableHead className="text-right">Pleý-off statusy</TableHead>
@@ -1168,8 +1246,22 @@ function BracketPage() {
                     <TableCell className="text-center tabular-nums">{st.wins}</TableCell>
                     <TableCell className="text-center tabular-nums">{st.draws}</TableCell>
                     <TableCell className="text-center tabular-nums">{st.losses}</TableCell>
-                    <TableCell className="text-center font-mono tabular-nums">
+                    <TableCell className="text-center font-mono text-xs tabular-nums text-muted-foreground">
+                      {st.pointsFor} : {st.pointsAgainst}
+                    </TableCell>
+                    <TableCell
+                      className={`text-center font-mono font-semibold tabular-nums ${
+                        st.diff > 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : st.diff < 0
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-muted-foreground"
+                      }`}
+                    >
                       {st.diff > 0 ? `+${st.diff}` : st.diff}
+                    </TableCell>
+                    <TableCell className="text-center font-mono text-xs tabular-nums">
+                      {st.winRate}%
                     </TableCell>
                     <TableCell className="text-center font-bold text-primary tabular-nums">
                       {st.points}
@@ -1193,6 +1285,127 @@ function BracketPage() {
                 ))}
               </TableBody>
             </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Detailed Tournament Standings & Goal Differential Analytics */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg flex items-center gap-2">
+            <BarChart3 className="size-5 text-primary" />
+            Turnir analitikasy we {sport === "voleybol" ? "Set" : sport === "mini_futbol" ? "Gol" : "Utuk"} tapawudy ({SPORT_LABELS[sport]})
+          </CardTitle>
+          <CardDescription>
+            Tamamlanan oýunlar boýunça hüjüm, gorag, ortaça netije we toparlaryň +/- tapawut görkezijileri.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="rounded-xl border bg-muted/20 p-4 space-y-1">
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <TrendingUp className="size-3.5 text-primary" /> Jemi netije / Ortaça
+              </div>
+              <div className="text-2xl font-bold tabular-nums">{tournamentAnalytics.totalScored}</div>
+              <div className="text-xs text-muted-foreground">
+                {tournamentAnalytics.completedCount} oýun · ortaça {tournamentAnalytics.avgPerMatch} / oýun
+              </div>
+            </div>
+
+            <div className="rounded-xl border bg-muted/20 p-4 space-y-1">
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <Flame className="size-3.5 text-emerald-600" /> Iň güýçli hüjüm
+              </div>
+              <div className="text-lg font-bold truncate">
+                {tournamentAnalytics.bestAttack ? tournamentAnalytics.bestAttack.name : "—"}
+              </div>
+              <div className="text-xs text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
+                {tournamentAnalytics.bestAttack
+                  ? `${tournamentAnalytics.bestAttack.pointsFor} geçirilen (${tournamentAnalytics.bestAttack.played} oýun)`
+                  : "Maglumat ýok"}
+              </div>
+            </div>
+
+            <div className="rounded-xl border bg-muted/20 p-4 space-y-1">
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <Shield className="size-3.5 text-primary" /> Iň berk gorag
+              </div>
+              <div className="text-lg font-bold truncate">
+                {tournamentAnalytics.bestDefense ? tournamentAnalytics.bestDefense.name : "—"}
+              </div>
+              <div className="text-xs text-primary font-medium tabular-nums">
+                {tournamentAnalytics.bestDefense
+                  ? `${tournamentAnalytics.bestDefense.pointsAgainst} goýberilen (${tournamentAnalytics.bestDefense.played} oýun)`
+                  : "Maglumat ýok"}
+              </div>
+            </div>
+
+            <div className="rounded-xl border bg-muted/20 p-4 space-y-1">
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <Trophy className="size-3.5 text-gold" /> Iň gowy tapawut (+/-)
+              </div>
+              <div className="text-lg font-bold truncate">
+                {tournamentAnalytics.bestDiff ? tournamentAnalytics.bestDiff.name : "—"}
+              </div>
+              <div className="text-xs font-mono font-bold text-primary tabular-nums">
+                {tournamentAnalytics.bestDiff
+                  ? `${tournamentAnalytics.bestDiff.diff > 0 ? `+${tournamentAnalytics.bestDiff.diff}` : tournamentAnalytics.bestDiff.diff} tapawut (${tournamentAnalytics.bestDiff.winRate}% ýeňiş)`
+                  : "Maglumat ýok"}
+              </div>
+            </div>
+          </div>
+
+          {tournamentAnalytics.chartData.length > 0 ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="rounded-xl border bg-card p-4 space-y-3">
+                <div className="text-sm font-semibold">Toparlaryň +/- Tapawut grafigi</div>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={tournamentAnalytics.chartData} margin={{ top: 10, right: 12, left: -12, bottom: 8 }}>
+                      <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
+                      <XAxis dataKey="name" className="text-[11px]" interval={0} angle={-15} textAnchor="end" height={46} />
+                      <YAxis className="text-xs" />
+                      <Tooltip
+                        formatter={(value: any) => [
+                          Number(value) > 0 ? `+${value}` : `${value}`,
+                          "Tapawut",
+                        ]}
+                        labelFormatter={(_label, items) => items?.[0]?.payload?.fullName ?? ""}
+                      />
+                      <ReferenceLine y={0} stroke="currentColor" className="text-muted-foreground/50" />
+                      <Bar dataKey="diff" radius={[6, 6, 0, 0]}>
+                        {tournamentAnalytics.chartData.map((entry, index) => (
+                          <Cell
+                            key={`diff-${index}`}
+                            fill={entry.diff >= 0 ? "#047857" : "#e11d48"}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="rounded-xl border bg-card p-4 space-y-3">
+                <div className="text-sm font-semibold">Geçirilen vs Goýberilen deňeşdirmesi</div>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={tournamentAnalytics.chartData} margin={{ top: 10, right: 12, left: -12, bottom: 8 }}>
+                      <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
+                      <XAxis dataKey="name" className="text-[11px]" interval={0} angle={-15} textAnchor="end" height={46} />
+                      <YAxis className="text-xs" />
+                      <Tooltip labelFormatter={(_label, items) => items?.[0]?.payload?.fullName ?? ""} />
+                      <Bar dataKey="scored" name="Geçirilen" fill="#047857" radius={[6, 6, 0, 0]} />
+                      <Bar dataKey="conceded" name="Goýberilen" fill="#d97706" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground text-center py-4">
+              Analitika grafiklerini görmek üçin tamamlanan oýun netijeleri gerek.
+            </p>
           )}
         </CardContent>
       </Card>

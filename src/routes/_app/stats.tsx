@@ -11,12 +11,15 @@ import {
   computeTopScorers,
   type MatchLite,
 } from "@/lib/standings";
-import { pickBracketSize } from "@/lib/bracket";
+import { pickBracketSize, type BracketMatch } from "@/lib/bracket";
 import {
+  buildAnalyticsSummary,
+  buildBracketExportSummary,
   exportSeasonReportDocx,
   exportSeasonReportPdf,
   type SeasonReportPayload,
 } from "@/lib/export-report";
+import { ReportExportDialog } from "@/components/report-export-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -206,46 +209,60 @@ function StatsPage() {
         seasonMatches.length > 0 &&
         seasonMatches.every((m) => m.status === "completed" || m.status === "cancelled")));
 
+  function buildExportPayload(): SeasonReportPayload {
+    const lookup = (id: string) => teamMap[id] ?? individuals[id] ?? "—";
+    const sportStandings = computeStandings(
+      activeSport,
+      seasonMatches.filter((m) => m.details?.stage !== "bracket"),
+      lookup,
+      baseRatings,
+    );
+    const sportMatches = seasonMatches.filter((m) => m.sport === activeSport);
+    const sportBracket = buildBracketExportSummary(
+      sportMatches.filter((m) => m.details?.stage === "bracket") as unknown as BracketMatch[],
+      lookup,
+    );
+    const topScorers = computeTopScorers(seasonMatches, (id) => teamMap[id] ?? "—");
+    const analytics = buildAnalyticsSummary(sportStandings, sportMatches);
+
+    return {
+      title: `"Sport" ulgamy — Umumy Statistika we Netijeler`,
+      subtitle: `${SPORT_LABELS[activeSport]} · Turnir, Pleý-off we Bombardir hasabaty`,
+      season: seasonFilter === "all" ? "Ähli möwsümler" : seasonFilter,
+      sportLabel: SPORT_LABELS[activeSport],
+      seasonCompleted: isSelectedSeasonCompleted,
+      standings: sportStandings,
+      topScorers,
+      bracket: sportBracket,
+      analytics,
+      awards: filteredAwards.filter((a) => a.sport === activeSport || a.sport === "general"),
+      matchMvps: matchMvpLeaders.filter((m) => m.sport === activeSport),
+      matches: sportMatches.map((m) => ({
+        match_date: m.match_date ?? "",
+        match_time: m.match_time,
+        sport: m.sport,
+        round_number: m.round_number,
+        team1_name: m.team1_id ? lookup(m.team1_id) : "Topar 1",
+        team2_name: m.team2_id ? lookup(m.team2_id) : "Topar 2",
+        score1: m.score1,
+        score2: m.score2,
+        status: m.status,
+        venue: m.venue,
+        mvp_name: m.details?.mvp_player_name ?? null,
+        lineup1: Array.isArray(m.details?.lineups?.team1)
+          ? m.details.lineups.team1.map((s: any) => `${s.player_name}${s.position ? ` (${s.position})` : ""}`)
+          : [],
+        lineup2: Array.isArray(m.details?.lineups?.team2)
+          ? m.details.lineups.team2.map((s: any) => `${s.player_name}${s.position ? ` (${s.position})` : ""}`)
+          : [],
+      })),
+    };
+  }
+
   async function handleExport(kind: "pdf" | "docx") {
     setExporting(kind);
     try {
-      const lookup = (id: string) => teamMap[id] ?? individuals[id] ?? "—";
-      const sportStandings = computeStandings(
-        activeSport,
-        seasonMatches.filter((m) => m.details?.stage !== "bracket"),
-        lookup,
-        baseRatings,
-      );
-      const sportMatches = seasonMatches.filter((m) => m.sport === activeSport);
-      const payload: SeasonReportPayload = {
-        title: `"Sport" ulgamy — Umumy Statistika we Netijeler`,
-        subtitle: `${SPORT_LABELS[activeSport]} · Turnir we Reýting hasabaty`,
-        season: seasonFilter === "all" ? "Ähli möwsümler" : seasonFilter,
-        sportLabel: SPORT_LABELS[activeSport],
-        seasonCompleted: isSelectedSeasonCompleted,
-        standings: sportStandings,
-        awards: filteredAwards.filter((a) => a.sport === activeSport || a.sport === "general"),
-        matchMvps: matchMvpLeaders.filter((m) => m.sport === activeSport),
-        matches: sportMatches.map((m) => ({
-          match_date: m.match_date ?? "",
-          match_time: m.match_time,
-          sport: m.sport,
-          round_number: m.round_number,
-          team1_name: m.team1_id ? lookup(m.team1_id) : "Topar 1",
-          team2_name: m.team2_id ? lookup(m.team2_id) : "Topar 2",
-          score1: m.score1,
-          score2: m.score2,
-          status: m.status,
-          venue: m.venue,
-          mvp_name: m.details?.mvp_player_name ?? null,
-          lineup1: Array.isArray(m.details?.lineups?.team1)
-            ? m.details.lineups.team1.map((s: any) => `${s.player_name}${s.position ? ` (${s.position})` : ""}`)
-            : [],
-          lineup2: Array.isArray(m.details?.lineups?.team2)
-            ? m.details.lineups.team2.map((s: any) => `${s.player_name}${s.position ? ` (${s.position})` : ""}`)
-            : [],
-        })),
-      };
+      const payload = buildExportPayload();
       if (kind === "pdf") {
         await exportSeasonReportPdf(payload);
         toast.success("PDF hasabaty taýýarlandy");
@@ -266,7 +283,7 @@ function StatsPage() {
         <div>
           <h1 className="text-3xl lg:text-4xl font-bold tracking-tight">Statistika we Reýting</h1>
           <p className="text-muted-foreground mt-1.5">
-            Möwsümler boýunça turnir tablisalary, iň gowy oýunçylar, komanda reýtingleri we PDF/DOCX eksport.
+            Möwsümler boýunça turnir tablisalary, pleý-off netijeleri, bombardirler we PDF/DOCX/CSV eksport.
           </p>
         </div>
 
@@ -305,6 +322,7 @@ function StatsPage() {
             <FileText className="size-3.5 text-primary" />
             {exporting === "docx" ? "DOCX..." : "DOCX eksport"}
           </Button>
+          <ReportExportDialog buildPayload={buildExportPayload} buttonLabel="Hasabat eksporty" />
         </div>
       </div>
 

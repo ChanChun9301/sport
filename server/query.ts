@@ -24,6 +24,15 @@ const JSON_COLS: Partial<Record<Table, string[]>> = {
   app_settings: ["sport_modes", "season_statuses"],
 };
 const BOOL_COLS: Partial<Record<Table, string[]>> = { venues: ["active"] };
+const FK_NULLABLE_COLS = new Set([
+  "coach_id",
+  "player_user_id",
+  "team1_id",
+  "team2_id",
+  "player1_id",
+  "player2_id",
+  "team_id",
+]);
 const PROTECTED_COLS = new Set(["id", "created_at", "updated_at", "created_by", "registered_by"]);
 const OWNER_COL: Partial<Record<Table, string>> = {
   teams: "created_by",
@@ -114,6 +123,7 @@ function canInsert(t: Table, u: AuthedUser, row: Record<string, unknown>): boole
 function coerce(t: Table, col: string, v: unknown): unknown {
   if (v === undefined) return undefined;
   if (v === null) return null;
+  if (FK_NULLABLE_COLS.has(col) && typeof v === "string" && v.trim() === "") return null;
   if (JSON_COLS[t]?.includes(col)) return typeof v === "string" ? v : JSON.stringify(v);
   if (typeof v === "boolean") return v ? 1 : 0;
   if (typeof v === "object") throw new HttpError(400, `"${col}" üçin nädogry baha.`);
@@ -397,15 +407,31 @@ queryRouter.post("/bracket/generate", (req, res) => {
       );
 
       for (const m of matches) {
+        const t1 = m.team1_id?.trim() || null;
+        const t2 = m.team2_id?.trim() || null;
+        const p1 = m.player1_id?.trim() || null;
+        const p2 = m.player2_id?.trim() || null;
+        if (t1 && !db.prepare("SELECT 1 FROM teams WHERE id = ?").get(t1)) {
+          throw new HttpError(400, "Saýlanan 1-nji komanda tapylmady.");
+        }
+        if (t2 && !db.prepare("SELECT 1 FROM teams WHERE id = ?").get(t2)) {
+          throw new HttpError(400, "Saýlanan 2-nji komanda tapylmady.");
+        }
+        if (p1 && !db.prepare("SELECT 1 FROM individual_registrations WHERE id = ?").get(p1)) {
+          throw new HttpError(400, "Saýlanan 1-nji oýunçy tapylmady.");
+        }
+        if (p2 && !db.prepare("SELECT 1 FROM individual_registrations WHERE id = ?").get(p2)) {
+          throw new HttpError(400, "Saýlanan 2-nji oýunçy tapylmady.");
+        }
         ins.run(
           crypto.randomUUID(),
           sport,
           season,
           m.round_number,
-          m.team1_id ?? null,
-          m.team2_id ?? null,
-          m.player1_id ?? null,
-          m.player2_id ?? null,
+          t1,
+          t2,
+          p1,
+          p2,
           m.match_date,
           m.match_time,
           m.duration_minutes,

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { AppSidebar } from "@/components/app-sidebar";
 import { AppNavbar } from "@/components/app-navbar";
+import { MatchAlertsMonitor } from "@/components/match-alerts-monitor";
 
 const SIDEBAR_COLLAPSE_KEY = "sport_sidebar_collapsed";
 
@@ -43,6 +44,7 @@ function AppLayout() {
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-surface">
+      <MatchAlertsMonitor />
       <AppSidebar collapsed={collapsed} onToggleCollapse={toggleCollapse} />
       <div className="flex-1 min-w-0 flex flex-col">
         <AppNavbar collapsed={collapsed} onToggleCollapse={toggleCollapse} />

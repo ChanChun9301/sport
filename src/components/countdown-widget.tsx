@@ -1,6 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { motion } from "motion/react";
 import { SPORT_LABELS } from "@/lib/sports";
+import {
+  getWatchedReminders,
+  parseEventTimestamp,
+  toggleWatchedReminder,
+} from "@/lib/countdown-alerts";
+import { ConfettiBurst } from "@/components/confetti-burst";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import {
@@ -10,6 +17,7 @@ import {
   Clock,
   MapPin,
   ArrowUpRight,
+  PartyPopper,
   Timer,
   Flame,
 } from "lucide-react";
@@ -52,17 +60,6 @@ interface CountdownWidgetProps {
   compact?: boolean;
 }
 
-const REMINDERS_KEY = "sport_countdown_reminders_v1";
-
-function parseEventTimestamp(dateStr: string, timeStr?: string | null): number | null {
-  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return null;
-  const cleanTime = timeStr && /^\d{1,2}:\d{2}/.test(timeStr.trim()) ? timeStr.trim().slice(0, 5) : "15:00";
-  const [hh, mm] = cleanTime.split(":");
-  const isoLocal = `${dateStr.trim()}T${hh.padStart(2, "0")}:${mm.padStart(2, "0")}:00`;
-  const ts = new Date(isoLocal).getTime();
-  return Number.isFinite(ts) ? ts : null;
-}
-
 function splitRemaining(ms: number) {
   const safe = Math.max(0, ms);
   const totalSec = Math.floor(safe / 1000);
@@ -75,11 +72,12 @@ function splitRemaining(ms: number) {
 
 function formatShortRemaining(ms: number, status?: string | null): string {
   if (status === "ongoing") return "Dowam edýär";
-  if (ms <= 0) return "Wagty ýetdi";
-  const { days, hours, minutes } = splitRemaining(ms);
+  if (ms <= 0) return ms > -3600_000 ? "Wagt dolandy!" : "Wagty ýetdi";
+  const { days, hours, minutes, seconds } = splitRemaining(ms);
   if (days > 0) return `${days}g ${hours}sag`;
   if (hours > 0) return `${hours}sag ${minutes}min`;
-  return `${Math.max(1, minutes)} min`;
+  if (minutes > 0) return `${minutes} min`;
+  return `${seconds} sek`;
 }
 
 function getUrgencyBadge(ms: number, status?: string | null): {
@@ -87,7 +85,7 @@ function getUrgencyBadge(ms: number, status?: string | null): {
   tone: "live" | "urgent" | "today" | "soon" | "planned";
 } {
   if (status === "ongoing") return { label: "Häzir dowam edýär", tone: "live" };
-  if (ms <= 0) return { label: "Wagty ýetdi", tone: "urgent" };
+  if (ms <= 0) return { label: ms > -3600_000 ? "Wagt dolandy!" : "Wagty ýetdi", tone: "urgent" };
   const hours = ms / 3600_000;
   if (hours <= 2) return { label: "Tiz başlanýar!", tone: "urgent" };
   if (hours <= 24) return { label: "24 sagat içinde", tone: "today" };
@@ -104,20 +102,28 @@ export function UpcomingCountdownWidget({
 }: CountdownWidgetProps) {
   const [now, setNow] = useState(() => Date.now());
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [reminders, setReminders] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(REMINDERS_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  });
-  const [notifiedIds, setNotifiedIds] = useState<Record<string, boolean>>({});
+  const [reminders, setReminders] = useState<string[]>(() => getWatchedReminders());
+  const [burstKey, setBurstKey] = useState(0);
+  const prevActiveRemainingRef = useRef<{ id: string; ms: number } | null>(null);
+  const celebratedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    const onSync = () => setReminders(getWatchedReminders());
+    const onCompleted = (e: Event) => {
+      const detail = (e as CustomEvent<{ eventId?: string }>).detail;
+      if (detail?.eventId) {
+        celebratedIdsRef.current.add(detail.eventId);
+      }
+      setBurstKey((k) => k + 1);
+    };
+    window.addEventListener("sport:reminders-changed", onSync);
+    window.addEventListener("sport:countdown-completed", onCompleted);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("sport:reminders-changed", onSync);
+      window.removeEventListener("sport:countdown-completed", onCompleted);
+    };
   }, []);
 
   const events = useMemo<CountdownEventItem[]>(() => {
@@ -146,7 +152,6 @@ export function UpcomingCountdownWidget({
       if (sportFilter !== "all" && a.sport && a.sport !== sportFilter) continue;
       const ts = parseEventTimestamp(a.match_date, "15:00");
       if (ts === null) continue;
-      // Only include upcoming or today's competition announcements
       if (ts < now - 12 * 3600_000) continue;
       list.push({
         id: `a:${a.id}`,
@@ -185,35 +190,42 @@ export function UpcomingCountdownWidget({
     return events[0];
   }, [events, selectedId]);
 
-  // Trigger in-app reminder toast when a watched event is under 60 min away
-  useEffect(() => {
-    for (const ev of events) {
-      if (!reminders.includes(ev.id)) continue;
-      if (notifiedIds[ev.id]) continue;
-      const diff = ev.targetMs - now;
-      if (diff > 0 && diff <= 3600_000) {
-        setNotifiedIds((prev) => ({ ...prev, [ev.id]: true }));
-        const mins = Math.max(1, Math.round(diff / 60000));
-        toast.info(`Ýatlatma: "${ev.title}" oýnuna ${mins} minut galdy!`, {
-          description: `${ev.match_date} · ${ev.match_time ?? ""}${ev.venue ? ` · ${ev.venue}` : ""}`,
-        });
-      }
-    }
-  }, [events, reminders, notifiedIds, now]);
+  const activeRemainingMs = activeEvent ? activeEvent.targetMs - now : 0;
 
-  const toggleReminder = (ev: CountdownEventItem) => {
-    const exists = reminders.includes(ev.id);
-    const next = exists ? reminders.filter((x) => x !== ev.id) : [...reminders, ev.id];
-    setReminders(next);
-    try {
-      localStorage.setItem(REMINDERS_KEY, JSON.stringify(next));
-    } catch {
-      /* ignore */
+  useEffect(() => {
+    if (!activeEvent) return;
+    const prev = prevActiveRemainingRef.current;
+    prevActiveRemainingRef.current = { id: activeEvent.id, ms: activeRemainingMs };
+
+    const crossedZero =
+      prev && prev.id === activeEvent.id && prev.ms > 0 && activeRemainingMs <= 0;
+    const withinFirstMinute =
+      activeRemainingMs <= 0 &&
+      activeRemainingMs > -60_000 &&
+      !celebratedIdsRef.current.has(activeEvent.id);
+
+    if (crossedZero || withinFirstMinute) {
+      celebratedIdsRef.current.add(activeEvent.id);
+      setBurstKey((k) => k + 1);
     }
-    if (exists) {
-      toast("Wagt ýatlatmasy öçürildi");
+  }, [activeEvent, activeRemainingMs]);
+
+  const handleToggleReminder = async (ev: CountdownEventItem) => {
+    const { next, added } = toggleWatchedReminder(ev.id);
+    setReminders(next);
+    if (added) {
+      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+        try {
+          await Notification.requestPermission();
+        } catch {
+          /* ignore */
+        }
+      }
+      toast.success(`Ýatlatma goşuldy: ${ev.title}`, {
+        description: `${ev.match_date} · ${ev.match_time ?? "15:00"} — wagt dolanda habar berler.`,
+      });
     } else {
-      toast.success(`Ýatlatma goşuldy: ${ev.title}`);
+      toast("Wagt ýatlatmasy öçürildi");
     }
   };
 
@@ -241,10 +253,13 @@ export function UpcomingCountdownWidget({
     );
   }
 
-  const remainingMs = activeEvent.targetMs - now;
+  const remainingMs = activeRemainingMs;
   const parts = splitRemaining(remainingMs);
   const urgency = getUrgencyBadge(remainingMs, activeEvent.status);
   const isReminded = reminders.includes(activeEvent.id);
+  const justCompleted = remainingMs <= 0 && remainingMs > -3600_000;
+  const finalMinutePulse = remainingMs > 0 && remainingMs <= 60_000;
+  const shouldPulse = justCompleted || activeEvent.status === "ongoing" || urgency.tone === "urgent";
 
   const timeBlocks = [
     { label: "Gün", val: String(parts.days).padStart(2, "0") },
@@ -256,19 +271,42 @@ export function UpcomingCountdownWidget({
   return (
     <section
       className={cn(
-        "rounded-2xl border border-emerald-700/30 bg-card overflow-hidden shadow-sm",
-        compact ? "" : "",
+        "rounded-2xl border bg-card overflow-hidden shadow-sm transition-shadow duration-500",
+        shouldPulse
+          ? "border-[#E5B94E]/60 shadow-[0_0_24px_-6px_rgba(16,185,129,0.45)]"
+          : "border-emerald-700/30",
       )}
     >
       <div className="grid grid-cols-1 lg:grid-cols-12">
         {/* Hero Emerald Countdown Panel */}
         <div className="lg:col-span-7 bg-gradient-to-br from-[#023D2D] via-[#034e39] to-[#047857] text-[#FFF6DC] p-5 sm:p-6 flex flex-col justify-between gap-5 relative overflow-hidden">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-14 -top-14 size-48 rounded-full bg-[#E5B94E]/15 blur-2xl"
-          />
+          <ConfettiBurst triggerKey={burstKey} mode="contained" particleCount={72} />
 
-          <div className="relative space-y-2.5">
+          {/* Smooth ambient pulse aura */}
+          <motion.div
+            aria-hidden="true"
+            animate={
+              shouldPulse
+                ? { scale: [1, 1.18, 1], opacity: [0.16, 0.34, 0.16] }
+                : { scale: [1, 1.06, 1], opacity: [0.14, 0.22, 0.14] }
+            }
+            transition={{
+              duration: shouldPulse ? 2.2 : 4.5,
+              repeat: Infinity,
+              ease: "easeInOut",
+            }}
+            className="pointer-events-none absolute -right-14 -top-14 size-56 rounded-full bg-[#E5B94E]/25 blur-2xl"
+          />
+          {shouldPulse && (
+            <motion.div
+              aria-hidden="true"
+              animate={{ scale: [0.95, 1.12, 0.95], opacity: [0.1, 0.26, 0.1] }}
+              transition={{ duration: 2.6, repeat: Infinity, ease: "easeInOut" }}
+              className="pointer-events-none absolute -left-16 -bottom-16 size-52 rounded-full bg-emerald-400/20 blur-2xl"
+            />
+          )}
+
+          <div className="relative z-10 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#E5B94E]">
@@ -280,7 +318,13 @@ export function UpcomingCountdownWidget({
                     {SPORT_LABELS[activeEvent.sport]}
                   </span>
                 )}
-                <span
+                <motion.span
+                  animate={
+                    shouldPulse
+                      ? { scale: [1, 1.04, 1], opacity: [0.92, 1, 0.92] }
+                      : undefined
+                  }
+                  transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
                   className={cn(
                     "text-[11px] font-semibold px-2 py-0.5 rounded-md inline-flex items-center gap-1",
                     urgency.tone === "live" && "bg-emerald-400/25 text-emerald-100 border border-emerald-300/40",
@@ -292,23 +336,35 @@ export function UpcomingCountdownWidget({
                 >
                   {(urgency.tone === "urgent" || urgency.tone === "live") && <Flame className="size-3" />}
                   {urgency.label}
-                </span>
+                </motion.span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => toggleReminder(activeEvent)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors",
-                  isReminded
-                    ? "bg-[#E5B94E] text-[#023D2D] border-[#E5B94E]"
-                    : "bg-white/10 text-[#FFF6DC] border-white/20 hover:bg-white/20",
+              <div className="flex items-center gap-1.5">
+                {justCompleted && (
+                  <button
+                    type="button"
+                    onClick={() => setBurstKey((k) => k + 1)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg border bg-white/10 text-[#E5B94E] border-[#E5B94E]/40 hover:bg-white/20 transition-colors"
+                    title="Baýramçylyk konfettisini täzeden görkez"
+                  >
+                    <PartyPopper className="size-3.5" />
+                  </button>
                 )}
-                title={isReminded ? "Ýatlatmany öçür" : "Ýatlatma goş"}
-              >
-                {isReminded ? <BellRing className="size-3.5" /> : <Bell className="size-3.5" />}
-                <span className="hidden sm:inline">{isReminded ? "Ýatlatma açyk" : "Ýatlat"}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleReminder(activeEvent)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors",
+                    isReminded
+                      ? "bg-[#E5B94E] text-[#023D2D] border-[#E5B94E]"
+                      : "bg-white/10 text-[#FFF6DC] border-white/20 hover:bg-white/20",
+                  )}
+                  title={isReminded ? "Ýatlatmany öçür" : "Ýatlatma goş"}
+                >
+                  {isReminded ? <BellRing className="size-3.5" /> : <Bell className="size-3.5" />}
+                  <span className="hidden sm:inline">{isReminded ? "Ýatlatma açyk" : "Ýatlat"}</span>
+                </button>
+              </div>
             </div>
 
             <div>
@@ -331,32 +387,66 @@ export function UpcomingCountdownWidget({
           </div>
 
           {/* 4-column Countdown Digits */}
-          <div className="relative">
+          <div className="relative z-10">
             {activeEvent.status === "ongoing" ? (
-              <div className="rounded-xl bg-black/25 border border-emerald-300/30 px-4 py-3 flex items-center justify-between gap-3">
+              <motion.div
+                animate={{ boxShadow: ["0 0 0 0 rgba(52,211,153,0.18)", "0 0 0 6px rgba(52,211,153,0)", "0 0 0 0 rgba(52,211,153,0)"] }}
+                transition={{ duration: 2.2, repeat: Infinity, ease: "easeOut" }}
+                className="rounded-xl bg-black/25 border border-emerald-300/40 px-4 py-3 flex items-center justify-between gap-3"
+              >
                 <div className="flex items-center gap-2 text-sm font-semibold text-emerald-100">
                   <span className="size-2.5 rounded-full bg-emerald-400 animate-pulse" />
                   Bu oýun häzirki wagtda dowam edýär
                 </div>
-                <Link to="/results" className="text-xs font-bold text-[#E5B94E] hover:underline">
+                <Link to="/results" className="text-xs font-bold text-[#E5B94E] hover:underline shrink-0">
                   Netije giriz →
                 </Link>
-              </div>
+              </motion.div>
             ) : remainingMs <= 0 ? (
-              <div className="rounded-xl bg-black/25 border border-[#E5B94E]/40 px-4 py-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#FFF6DC]">
-                  <Clock className="size-4 text-[#E5B94E]" />
-                  Bellenilen wagt ýetdi · Oýun başlanýar ýa-da netije garaşylýar
+              <motion.div
+                initial={{ scale: 0.96, opacity: 0.85 }}
+                animate={{
+                  scale: [1, 1.015, 1],
+                  opacity: 1,
+                  boxShadow: [
+                    "0 0 0 0 rgba(229,185,78,0.4)",
+                    "0 0 0 10px rgba(229,185,78,0)",
+                    "0 0 0 0 rgba(229,185,78,0)",
+                  ],
+                }}
+                transition={{ duration: 2, repeat: Infinity, ease: "easeOut" }}
+                className="rounded-xl bg-black/30 border border-[#E5B94E]/70 px-4 py-3 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2.5 text-sm font-semibold text-[#FFF6DC]">
+                  <span className="size-2.5 rounded-full bg-[#E5B94E] animate-ping shrink-0" />
+                  <span>
+                    {justCompleted
+                      ? "Wagt dolandy! Oýun häzir başlanýar"
+                      : "Bellenilen wagt ýetdi · Netije garaşylýar"}
+                  </span>
                 </div>
                 <Link to="/schedule" className="text-xs font-bold text-[#E5B94E] hover:underline shrink-0">
                   Tertibe geç →
                 </Link>
-              </div>
+              </motion.div>
             ) : (
               <div className="grid grid-cols-4 gap-2.5 sm:gap-3">
                 {timeBlocks.map((b) => (
-                  <div
+                  <motion.div
                     key={b.label}
+                    animate={
+                      finalMinutePulse
+                        ? {
+                            scale: [1, 1.03, 1],
+                            borderColor: [
+                              "rgba(255,255,255,0.2)",
+                              "rgba(229,185,78,0.65)",
+                              "rgba(255,255,255,0.2)",
+                            ],
+                          }
+                        : undefined
+                    }
+                    transition={{ duration: 1, repeat: Infinity, ease: "easeInOut" }}
                     className="rounded-xl bg-black/25 border border-white/15 px-2 py-2.5 sm:py-3 text-center backdrop-blur-sm"
                   >
                     <div className="font-mono font-bold text-2xl sm:text-3xl leading-none tabular-nums text-white">
@@ -365,7 +455,7 @@ export function UpcomingCountdownWidget({
                     <div className="mt-1.5 text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-emerald-100/80">
                       {b.label}
                     </div>
-                  </div>
+                  </motion.div>
                 ))}
               </div>
             )}
@@ -421,7 +511,7 @@ export function UpcomingCountdownWidget({
                   <span
                     className={cn(
                       "text-[11px] font-mono font-bold px-2 py-0.5 rounded-md shrink-0 tabular-nums",
-                      ev.status === "ongoing" || (diff > 0 && diff <= 24 * 3600_000)
+                      ev.status === "ongoing" || (diff <= 24 * 3600_000)
                         ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
                         : "bg-primary/10 text-primary",
                     )}

@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Pencil, Plus, Search, Star, Trash2, User } from "lucide-react";
+import { Archive, Pencil, Plus, Search, Star, Trash2, User, UserCheck, Users } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 
 function PlayersPage() {
@@ -36,6 +36,7 @@ function PlayersPage() {
   const [players, setPlayers] = useState<TeamPlayer[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [filter, setFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<"active" | "former" | "all">("all");
   const [teamFilter, setTeamFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<"rating_desc" | "name_asc" | "name_desc" | "team_asc">("rating_desc");
@@ -72,10 +73,21 @@ function PlayersPage() {
     return map;
   }, [teams]);
 
+  const activeCount = useMemo(
+    () => players.filter((p) => (p.status ?? "active") !== "former").length,
+    [players],
+  );
+  const formerCount = useMemo(
+    () => players.filter((p) => p.status === "former").length,
+    [players],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return players
       .filter((p) => {
+        const st = p.status === "former" ? "former" : "active";
+        if (statusFilter !== "all" && st !== statusFilter) return false;
         const sp = p.sport || teamsMap[p.team_id]?.sport || "voleybol";
         if (filter !== "all" && sp !== filter) return false;
         if (teamFilter !== "all" && p.team_id !== teamFilter) return false;
@@ -84,7 +96,10 @@ function PlayersPage() {
         return (
           p.full_name.toLowerCase().includes(q) ||
           teamName.toLowerCase().includes(q) ||
-          (p.group_name ?? "").toLowerCase().includes(q)
+          (p.group_name ?? "").toLowerCase().includes(q) ||
+          (p.faculty ?? "").toLowerCase().includes(q) ||
+          (p.position ?? "").toLowerCase().includes(q) ||
+          (p.seasons_played ?? "").toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
@@ -104,7 +119,7 @@ function PlayersPage() {
         }
         return (b.rating ?? 1000) - (a.rating ?? 1000);
       });
-  }, [players, teamsMap, filter, teamFilter, search, sortBy]);
+  }, [players, teamsMap, statusFilter, filter, teamFilter, search, sortBy]);
 
   const allSelected = filtered.length > 0 && filtered.every((p) => selectedIds.includes(p.id));
 
@@ -130,7 +145,7 @@ function PlayersPage() {
         <div>
           <h1 className="text-3xl lg:text-4xl font-bold tracking-tight">Oýunçylar we Reýting</h1>
           <p className="text-muted-foreground mt-1.5">
-            Bitewi komandalaryň ähli sport görnüşleri boýunça oýunçy düzümi we şahsy reýtingleri.
+            Häzirki we öňki oýunçylaryň düzümi, suratlary, şahsy maglumatlary hem-de reýtingleri.
           </p>
         </div>
         {canManage && teams.length > 0 && (
@@ -146,16 +161,48 @@ function PlayersPage() {
         )}
       </div>
 
-      <Tabs value={filter} onValueChange={setFilter}>
-        <TabsList className="flex flex-wrap h-auto">
-          <TabsTrigger value="all">Ählisi ({players.length})</TabsTrigger>
-          {ALL_SPORTS.map((s) => (
-            <TabsTrigger key={s} value={s}>
-              {SPORT_LABELS[s]}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <Tabs value={filter} onValueChange={setFilter}>
+          <TabsList className="flex flex-wrap h-auto">
+            <TabsTrigger value="all">Ähli sportlar ({players.length})</TabsTrigger>
+            {ALL_SPORTS.map((s) => (
+              <TabsTrigger key={s} value={s}>
+                {SPORT_LABELS[s]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+
+        <div className="inline-flex items-center rounded-lg border bg-card p-1 self-start">
+          <button
+            type="button"
+            onClick={() => setStatusFilter("all")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              statusFilter === "all" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Users className="size-3.5" /> Ählisi ({players.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter("active")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              statusFilter === "active" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <UserCheck className="size-3.5" /> Häzirki ({activeCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter("former")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              statusFilter === "former" ? "bg-amber-600 text-white" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Archive className="size-3.5" /> Öňki ({formerCount})
+          </button>
+        </div>
+      </div>
 
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-56 max-w-sm">
@@ -163,7 +210,7 @@ function PlayersPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Oýunçy ýa-da komanda boýunça gözleg..."
+            placeholder="Oýunçy, fakultet ýa-da komanda boýunça gözleg..."
             className="pl-9 h-9"
           />
         </div>
@@ -234,7 +281,8 @@ function PlayersPage() {
                 <TableHead>Oýunçy</TableHead>
                 <TableHead>Komanda</TableHead>
                 <TableHead>Sport</TableHead>
-                <TableHead>Topar / Pozisiýa</TableHead>
+                <TableHead>Pozisiýa / Maglumat</TableHead>
+                <TableHead>Ýagdaý / Möwsüm</TableHead>
                 <TableHead className="text-right">Reýting</TableHead>
                 {canManage && <TableHead className="w-20" />}
               </TableRow>
@@ -243,6 +291,7 @@ function PlayersPage() {
               {filtered.map((p, idx) => {
                 const team = teamsMap[p.team_id];
                 const sp = p.sport || team?.sport || "voleybol";
+                const isFormer = p.status === "former";
                 return (
                   <TableRow key={p.id}>
                     {canManage && (
@@ -267,14 +316,21 @@ function PlayersPage() {
                           <img
                             src={p.photo_url}
                             alt={p.full_name}
-                            className="size-7 rounded-full object-cover border"
+                            className="size-8 rounded-full object-cover border shrink-0"
                           />
                         ) : (
-                          <div className="size-7 rounded-full bg-primary/10 text-primary grid place-items-center text-[10px] font-bold">
+                          <div className="size-8 rounded-full bg-primary/10 text-primary grid place-items-center text-[10px] font-bold shrink-0">
                             {p.full_name.slice(0, 2).toUpperCase()}
                           </div>
                         )}
-                        <span>{p.full_name}</span>
+                        <div className="min-w-0">
+                          <div className="truncate">{p.full_name}</div>
+                          {p.jersey_number != null && (
+                            <div className="text-[11px] font-mono text-muted-foreground">
+                              № {p.jersey_number}
+                            </div>
+                          )}
+                        </div>
                       </Link>
                     </TableCell>
                     <TableCell>
@@ -293,7 +349,36 @@ function PlayersPage() {
                       {SPORT_LABELS[sp] ?? sp}
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
-                      {[p.group_name, p.position].filter(Boolean).join(" · ") || "—"}
+                      <div>{[p.group_name, p.position].filter(Boolean).join(" · ") || "—"}</div>
+                      {(p.faculty || p.height_cm || p.birth_year) && (
+                        <div className="text-[11px] opacity-80 truncate max-w-56">
+                          {[
+                            p.faculty,
+                            p.birth_year ? `${p.birth_year} ý.` : null,
+                            p.height_cm ? `${p.height_cm} sm` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div className="flex flex-col items-start gap-0.5">
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                            isFormer
+                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              : "bg-primary/10 text-primary"
+                          }`}
+                        >
+                          {isFormer ? "Öňki oýunçy" : "Häzirki"}
+                        </span>
+                        {(p.seasons_played || p.left_season) && (
+                          <span className="text-[11px] text-muted-foreground">
+                            {p.seasons_played || p.left_season}
+                          </span>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="text-right font-mono font-bold text-primary tabular-nums">
                       <span className="inline-flex items-center gap-1">
@@ -334,6 +419,7 @@ function PlayersPage() {
         {dialogState && (
           <PlayerFormDialog
             team={dialogState.team}
+            teams={teams}
             existing={dialogState.player}
             defaultSport={filter !== "all" ? filter : undefined}
             onSaved={() => {

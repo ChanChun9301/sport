@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { db } from "@/lib/db";
+import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
 import { useTheme } from "@/lib/theme";
+import {
+  clearLiveAlerts,
+  getLiveMatchAlerts,
+  markAllLiveAlertsRead,
+  markLiveAlertRead,
+  type LiveMatchAlert,
+} from "@/lib/countdown-alerts";
 import {
   Bell,
   CalendarDays,
@@ -13,6 +21,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Sun,
+  Timer,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -49,6 +59,7 @@ export function AppNavbar({
   const { user, role } = useAuth();
   const { theme, toggle: toggleTheme } = useTheme();
   const [announcements, setAnnouncements] = useState<any[]>([]);
+  const [liveAlerts, setLiveAlerts] = useState<LiveMatchAlert[]>(() => getLiveMatchAlerts());
   const [open, setOpen] = useState(false);
 
   const storageKey = `${READ_STORAGE_PREFIX}${user?.id ?? "guest"}`;
@@ -72,24 +83,39 @@ export function AppNavbar({
   }, [storageKey]);
 
   async function loadAnnouncements() {
-    const { data } = await db
-      .from("announcements")
-      .select("id,title,content,sport,priority,match_date,venue,created_at")
-      .order("created_at", { ascending: false })
-      .limit(12);
-    setAnnouncements(data ?? []);
+    try {
+      const res = await apiFetch("/api/announcements");
+      if (!res.ok) return;
+      const body = await res.json().catch(() => null);
+      setAnnouncements(Array.isArray(body?.data) ? body.data.slice(0, 12) : []);
+    } catch {
+      /* ignore */
+    }
   }
 
   useEffect(() => {
     loadAnnouncements();
     const off = db.subscribe(["announcements"], () => loadAnnouncements());
-    return off;
+    const onAlerts = (ev: Event) => {
+      const detail = (ev as CustomEvent<LiveMatchAlert[]>).detail;
+      setLiveAlerts(Array.isArray(detail) ? detail : getLiveMatchAlerts());
+    };
+    window.addEventListener("sport:alerts-updated", onAlerts);
+    return () => {
+      off();
+      window.removeEventListener("sport:alerts-updated", onAlerts);
+    };
   }, []);
 
-  const unreadCount = useMemo(
+  const unreadAnnouncements = useMemo(
     () => announcements.filter((a) => !readIds.includes(a.id)).length,
     [announcements, readIds],
   );
+  const unreadAlerts = useMemo(
+    () => liveAlerts.filter((a) => !a.read).length,
+    [liveAlerts],
+  );
+  const totalUnread = unreadAnnouncements + unreadAlerts;
 
   function markAllRead() {
     const next = Array.from(new Set([...readIds, ...announcements.map((a) => a.id)]));
@@ -99,6 +125,7 @@ export function AppNavbar({
     } catch {
       /* ignore */
     }
+    setLiveAlerts(markAllLiveAlertsRead());
   }
 
   function markOneRead(id: string) {
@@ -154,13 +181,13 @@ export function AppNavbar({
               variant="outline"
               size="sm"
               className="relative gap-2 h-9 px-3 whitespace-nowrap"
-              aria-label="Bildirişler"
+              aria-label="Bildirişler we ýatlatmalar"
             >
               <Bell className="size-4" />
               <span className="text-xs font-medium">Bildirişler</span>
-              {unreadCount > 0 && (
+              {totalUnread > 0 && (
                 <span className="ml-0.5 inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-primary text-primary-foreground text-[11px] font-bold tabular-nums">
-                  {unreadCount}
+                  {totalUnread}
                 </span>
               )}
             </Button>
@@ -169,9 +196,9 @@ export function AppNavbar({
             <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/30">
               <div className="flex items-center gap-2">
                 <Megaphone className="size-4 text-primary" />
-                <span className="text-sm font-semibold">Gelen bildirişler</span>
+                <span className="text-sm font-semibold">Bildirişler we Wagt ýatlatmalary</span>
               </div>
-              {unreadCount > 0 && (
+              {totalUnread > 0 && (
                 <button
                   type="button"
                   onClick={markAllRead}
@@ -182,7 +209,54 @@ export function AppNavbar({
               )}
             </div>
 
-            <div className="max-h-80 overflow-y-auto divide-y divide-border">
+            <div className="max-h-96 overflow-y-auto divide-y divide-border">
+              {liveAlerts.length > 0 && (
+                <div className="bg-emerald-500/5">
+                  <div className="flex items-center justify-between px-4 py-2 border-b border-border/60">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-primary flex items-center gap-1.5">
+                      <Timer className="size-3.5" /> Wagt ýatlatmalary ({liveAlerts.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearLiveAlerts();
+                        setLiveAlerts([]);
+                      }}
+                      className="text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-1"
+                    >
+                      <Trash2 className="size-3" /> Arassala
+                    </button>
+                  </div>
+                  <div className="divide-y divide-border/60">
+                    {liveAlerts.slice(0, 6).map((al) => (
+                      <Link
+                        key={al.id}
+                        to={al.href}
+                        onClick={() => {
+                          setLiveAlerts(markLiveAlertRead(al.id));
+                          setOpen(false);
+                        }}
+                        className={cn(
+                          "block px-4 py-2.5 hover:bg-muted/50 transition-colors",
+                          !al.read && "bg-primary/8",
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold flex items-center gap-1.5 min-w-0 truncate">
+                            {!al.read && <span className="size-2 rounded-full bg-amber-500 shrink-0" />}
+                            <span className="truncate">{al.title}</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                            {new Date(al.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{al.description}</p>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {announcements.length === 0 ? (
                 <div className="p-6 text-center text-sm text-muted-foreground">
                   Entek bildiriş ýok

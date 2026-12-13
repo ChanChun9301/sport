@@ -1,8 +1,12 @@
 import { Link, useParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { db } from "@/lib/db";
+import { useAuth } from "@/lib/auth-context";
+import { DEFAULT_SEASONS, SPORT_LABELS } from "@/lib/sports";
+import { PlayerFormDialog } from "@/routes/_app/teams";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { SPORT_LABELS } from "@/lib/sports";
+import { Dialog } from "@/components/ui/dialog";
 import {
   Table,
   TableBody,
@@ -11,61 +15,82 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { ArrowLeft, Star } from "lucide-react";
+import { toast } from "sonner";
+import {
+  Archive,
+  ArrowLeft,
+  Calendar,
+  GraduationCap,
+  Pencil,
+  Phone,
+  RotateCcw,
+  Ruler,
+  Scale,
+  Star,
+  UserCheck,
+} from "lucide-react";
 
 function PlayerProfile() {
   const { id } = useParams();
+  const { role } = useAuth();
   const [player, setPlayer] = useState<any>(null);
   const [kind, setKind] = useState<"team" | "individual" | null>(null);
   const [team, setTeam] = useState<any>(null);
+  const [allTeams, setAllTeams] = useState<any[]>([]);
   const [matches, setMatches] = useState<any[]>([]);
   const [nameLookup, setNameLookup] = useState<Record<string, string>>({});
+  const [editOpen, setEditOpen] = useState(false);
 
-  useEffect(() => {
+  const canManage = role === "admin" || role === "coach";
+
+  async function load() {
     if (!id) return;
-    (async () => {
-      const { data: tp } = await db.from("team_players").select("*").eq("id", id).maybeSingle();
-      if (tp) {
-        setPlayer(tp);
-        setKind("team");
-        const [tRes, mRes, allTeamsRes] = await Promise.all([
-          db.from("teams").select("*").eq("id", tp.team_id).maybeSingle(),
-          db
-            .from("matches")
-            .select("*")
-            .or(`team1_id.eq.${tp.team_id},team2_id.eq.${tp.team_id}`)
-            .order("match_date", { ascending: false }),
-          db.from("teams").select("id,name"),
-        ]);
-        setTeam(tRes.data);
-        const playerSport = tp.sport || tRes.data?.sport;
-        const allM = mRes.data ?? [];
-        setMatches(
-          playerSport
-            ? allM.filter((m: any) => m.sport === playerSport)
-            : allM,
-        );
-        const map: Record<string, string> = {};
-        (allTeamsRes.data ?? []).forEach((x: any) => (map[x.id] = x.name));
-        setNameLookup(map);
-        return;
-      }
-      const { data: ir } = await db.from("individual_registrations").select("*").eq("id", id).maybeSingle();
-      if (ir) {
-        setPlayer(ir);
-        setKind("individual");
-        const { data: m } = await db
+    const { data: tp } = await db.from("team_players").select("*").eq("id", id).maybeSingle();
+    if (tp) {
+      setPlayer(tp);
+      setKind("team");
+      const [tRes, mRes, allTeamsRes] = await Promise.all([
+        db.from("teams").select("*").eq("id", tp.team_id).maybeSingle(),
+        db
           .from("matches")
           .select("*")
-          .or(`player1_id.eq.${id},player2_id.eq.${id}`)
-          .order("match_date", { ascending: false });
-        setMatches(m ?? []);
-        const { data: regs } = await db.from("individual_registrations").select("id,full_name");
-        const map: Record<string, string> = {};
-        (regs ?? []).forEach((x: any) => (map[x.id] = x.full_name));
-        setNameLookup(map);
-      }
-    })();
+          .or(`team1_id.eq.${tp.team_id},team2_id.eq.${tp.team_id}`)
+          .order("match_date", { ascending: false }),
+        db.from("teams").select("*").order("name"),
+      ]);
+      setTeam(tRes.data);
+      setAllTeams(allTeamsRes.data ?? []);
+      const playerSport = tp.sport || tRes.data?.sport;
+      const allM = mRes.data ?? [];
+      setMatches(
+        playerSport ? allM.filter((m: any) => m.sport === playerSport) : allM,
+      );
+      const map: Record<string, string> = {};
+      (allTeamsRes.data ?? []).forEach((x: any) => (map[x.id] = x.name));
+      setNameLookup(map);
+      return;
+    }
+    const { data: ir } = await db.from("individual_registrations").select("*").eq("id", id).maybeSingle();
+    if (ir) {
+      setPlayer(ir);
+      setKind("individual");
+      const { data: m } = await db
+        .from("matches")
+        .select("*")
+        .or(`player1_id.eq.${id},player2_id.eq.${id}`)
+        .order("match_date", { ascending: false });
+      setMatches(m ?? []);
+      const { data: regs } = await db.from("individual_registrations").select("id,full_name");
+      const map: Record<string, string> = {};
+      (regs ?? []).forEach((x: any) => (map[x.id] = x.full_name));
+      setNameLookup(map);
+    }
+  }
+
+  useEffect(() => {
+    load();
+    const off = db.subscribe(["team_players", "teams", "matches"], () => load());
+    return off;
   }, [id]);
 
   if (!player) return <div className="p-10 text-muted-foreground">Ýüklenýär...</div>;
@@ -91,6 +116,26 @@ function PlayerProfile() {
 
   const playerSport = player.sport || team?.sport;
   const displayRating = (player.rating ?? 1000) + wins * 15 - losses * 6;
+  const isFormer = kind === "team" && player.status === "former";
+
+  async function toggleStatus() {
+    if (!player || kind !== "team") return;
+    const next = isFormer ? "active" : "former";
+    const { error } = await db
+      .from("team_players")
+      .update({
+        status: next,
+        left_season: next === "former" ? player.left_season || DEFAULT_SEASONS[0] : null,
+      })
+      .eq("id", player.id);
+    if (error) return toast.error(error.message);
+    toast.success(
+      next === "former"
+        ? "Oýunçy öňki oýunçylaryň sanawyna geçirildi"
+        : "Oýunçy häzirki düzüme gaýtaryldy",
+    );
+    load();
+  }
 
   return (
     <div className="p-6 lg:p-10 max-w-5xl space-y-6">
@@ -102,50 +147,97 @@ function PlayerProfile() {
       </Link>
 
       <Card>
-        <CardHeader className="flex flex-row items-start gap-4">
-          {player.photo_url ? (
-            <img
-              src={player.photo_url}
-              alt={player.full_name}
-              className="size-20 rounded-full object-cover border"
-            />
-          ) : (
-            <div className="size-20 rounded-full bg-primary/10 text-primary grid place-items-center text-xl font-bold">
-              {player.full_name.slice(0, 2).toUpperCase()}
-            </div>
-          )}
-          <div className="flex-1 min-w-0">
-            <CardTitle className="text-3xl">{player.full_name}</CardTitle>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-              {playerSport && <span>{SPORT_LABELS[playerSport] ?? playerSport}</span>}
-              {kind === "team" && team && (
-                <>
-                  <span>·</span>
-                  <Link to={`/teams/${team.id}`} className="text-primary font-medium hover:underline">
-                    {team.name}
-                  </Link>
-                </>
-              )}
-              {player.jersey_number != null && (
-                <>
-                  <span>·</span>
-                  <span className="font-mono">№ {player.jersey_number}</span>
-                </>
-              )}
-              {player.position && (
-                <>
-                  <span>·</span>
-                  <span>{player.position}</span>
-                </>
-              )}
-              {player.group_name && (
-                <>
-                  <span>·</span>
-                  <span>Topar: {player.group_name}</span>
-                </>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="flex items-start gap-4">
+            {player.photo_url ? (
+              <img
+                src={player.photo_url}
+                alt={player.full_name}
+                className="size-24 rounded-full object-cover border-2 border-primary/30 shrink-0"
+              />
+            ) : (
+              <div className="size-24 rounded-full bg-primary/10 text-primary grid place-items-center text-2xl font-bold shrink-0">
+                {player.full_name.slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle className="text-3xl">{player.full_name}</CardTitle>
+                {kind === "team" && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold ${
+                      isFormer
+                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                        : "bg-primary/10 text-primary border border-primary/25"
+                    }`}
+                  >
+                    {isFormer ? (
+                      <>
+                        <Archive className="size-3" /> Öňki oýunçy
+                      </>
+                    ) : (
+                      <>
+                        <UserCheck className="size-3" /> Häzirki oýunçy
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                {playerSport && <span>{SPORT_LABELS[playerSport] ?? playerSport}</span>}
+                {kind === "team" && team && (
+                  <>
+                    <span>·</span>
+                    <Link to={`/teams/${team.id}`} className="text-primary font-medium hover:underline">
+                      {team.name}
+                    </Link>
+                  </>
+                )}
+                {player.jersey_number != null && (
+                  <>
+                    <span>·</span>
+                    <span className="font-mono">№ {player.jersey_number}</span>
+                  </>
+                )}
+                {player.position && (
+                  <>
+                    <span>·</span>
+                    <span>{player.position}</span>
+                  </>
+                )}
+                {player.group_name && (
+                  <>
+                    <span>·</span>
+                    <span>Topar: {player.group_name}</span>
+                  </>
+                )}
+              </div>
+              {player.bio && (
+                <p className="mt-2.5 text-sm text-foreground/85 max-w-2xl leading-relaxed">
+                  {player.bio}
+                </p>
               )}
             </div>
           </div>
+
+          {canManage && kind === "team" && team && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setEditOpen(true)}>
+                <Pencil className="size-3.5" /> Maglumatlary üýtget
+              </Button>
+              <Button variant="outline" size="sm" className="gap-1.5" onClick={() => void toggleStatus()}>
+                {isFormer ? (
+                  <>
+                    <RotateCcw className="size-3.5 text-primary" /> Häzirki düzüme gaýtar
+                  </>
+                ) : (
+                  <>
+                    <Archive className="size-3.5 text-amber-600" /> Öňki oýunça geçir
+                  </>
+                )}
+              </Button>
+            </div>
+          )}
         </CardHeader>
       </Card>
 
@@ -155,6 +247,32 @@ function PlayerProfile() {
         <StatCard label="Utulma" value={losses} />
         <StatCard label="Reýting" value={displayRating} highlight />
       </div>
+
+      {kind === "team" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Şahsy maglumatlar we Sport taryhy</CardTitle>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <DetailField icon={GraduationCap} label="Fakultet / Topar" value={[player.faculty, player.group_name].filter(Boolean).join(" · ") || "—"} />
+            <DetailField icon={Calendar} label="Doglan ýyly" value={player.birth_year ? `${player.birth_year}` : "—"} />
+            <DetailField icon={Ruler} label="Boýy" value={player.height_cm ? `${player.height_cm} sm` : "—"} />
+            <DetailField icon={Scale} label="Agramy" value={player.weight_kg ? `${player.weight_kg} kg` : "—"} />
+            <DetailField icon={Phone} label="Telefon" value={player.phone || "—"} />
+            <DetailField
+              icon={Calendar}
+              label={isFormer ? "Oýnan we çykan möwsümi" : "Oýnan möwsümleri"}
+              value={
+                isFormer
+                  ? [player.seasons_played, player.left_season ? `Çykdy: ${player.left_season}` : null]
+                      .filter(Boolean)
+                      .join(" · ") || "—"
+                  : player.seasons_played || "2025/2026"
+              }
+            />
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -203,6 +321,34 @@ function PlayerProfile() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+        {editOpen && team && kind === "team" && (
+          <PlayerFormDialog
+            team={team}
+            teams={allTeams}
+            existing={player}
+            onSaved={() => {
+              setEditOpen(false);
+              load();
+            }}
+          />
+        )}
+      </Dialog>
+    </div>
+  );
+}
+
+function DetailField({ icon: Icon, label, value }: { icon: any; label: string; value: string }) {
+  return (
+    <div className="rounded-xl border bg-muted/20 p-3.5 flex items-start gap-3">
+      <div className="size-8 rounded-lg bg-primary/10 text-primary grid place-items-center shrink-0 mt-0.5">
+        <Icon className="size-4" />
+      </div>
+      <div className="min-w-0">
+        <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
+        <div className="text-sm font-semibold mt-0.5 break-words">{value}</div>
+      </div>
     </div>
   );
 }

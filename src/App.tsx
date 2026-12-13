@@ -81,7 +81,7 @@ export default function App() {
                   {/* Fallback */}
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
-                <Toaster />
+                <Toaster closeButton />
               </BrowserRouter>
             </AuthProvider>
           </ThemeProvider>

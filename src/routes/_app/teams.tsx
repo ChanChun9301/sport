@@ -39,7 +39,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Pencil, Plus, Search, Sparkles, Star, Trash2, Upload, UserPlus, Users } from "lucide-react";
+import { Archive, Pencil, Plus, Search, Sparkles, Star, Trash2, Upload, UserCheck, UserPlus, Users } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 
 export interface Team {
   id: string;
@@ -63,6 +64,15 @@ export interface TeamPlayer {
   group_name: string | null;
   photo_url: string | null;
   rating?: number | null;
+  status?: "active" | "former" | null;
+  seasons_played?: string | null;
+  left_season?: string | null;
+  faculty?: string | null;
+  birth_year?: number | null;
+  phone?: string | null;
+  height_cm?: number | null;
+  weight_kg?: number | null;
+  bio?: string | null;
 }
 
 function TeamsPage() {
@@ -431,10 +441,12 @@ function TeamsPage() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {visible.map((t) => {
             const allPlayers = playersByTeam[t.id] ?? [];
+            const activePlayers = allPlayers.filter((p) => (p.status ?? "active") !== "former");
+            const formerPlayers = allPlayers.filter((p) => p.status === "former");
             const cardPlayers =
               filter === "all"
-                ? allPlayers
-                : allPlayers.filter((p) => (p.sport || t.sport) === filter);
+                ? activePlayers
+                : activePlayers.filter((p) => (p.sport || t.sport) === filter);
             const owns = role === "admin" || (role === "coach" && (t.coach_id === user?.id || canManageTeam));
             const st = overallStats[t.id] ?? { played: 0, wins: 0, draws: 0, losses: 0, rating: t.rating ?? 1000 };
             const activeSports = ALL_SPORTS.filter((sp) => teamParticipatesIn(t, sp));
@@ -481,7 +493,15 @@ function TeamsPage() {
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <span>{allPlayers.length} oýunçy</span>
+                        <span>{activePlayers.length} häzirki</span>
+                        {formerPlayers.length > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <Link to={`/teams/${t.id}?roster=former`} className="text-primary hover:underline">
+                              {formerPlayers.length} öňki oýunçy
+                            </Link>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span>{st.wins} ýeňiş / {st.played} oýun</span>
                         {t.coach_name && (
@@ -907,31 +927,51 @@ export function TeamFormDialog({
 
 export function PlayerFormDialog({
   team,
+  teams,
   existing,
   defaultSport,
   onSaved,
 }: {
   team: Team;
+  teams?: Team[];
   existing?: TeamPlayer;
   defaultSport?: string;
   onSaved: () => void;
 }) {
-  const allowedSports = ALL_SPORTS.filter((sp) => teamParticipatesIn(team, sp));
+  const [selectedTeamId, setSelectedTeamId] = useState(existing?.team_id ?? team.id);
+  const currentTeam = useMemo(
+    () => teams?.find((t) => t.id === selectedTeamId) ?? team,
+    [teams, selectedTeamId, team],
+  );
+  const allowedSports = ALL_SPORTS.filter((sp) => teamParticipatesIn(currentTeam, sp));
+
   const [fullName, setFullName] = useState(existing?.full_name ?? "");
   const [sport, setSport] = useState<string>(
-    existing?.sport ?? defaultSport ?? allowedSports[0] ?? team.sport ?? "voleybol",
+    existing?.sport ?? defaultSport ?? allowedSports[0] ?? currentTeam.sport ?? "voleybol",
+  );
+  const [status, setStatus] = useState<"active" | "former">(
+    existing?.status === "former" ? "former" : "active",
   );
   const [jersey, setJersey] = useState(existing?.jersey_number != null ? String(existing.jersey_number) : "");
   const [position, setPosition] = useState(existing?.position ?? "");
   const [groupName, setGroupName] = useState(existing?.group_name ?? "");
+  const [faculty, setFaculty] = useState(existing?.faculty ?? "");
+  const [birthYear, setBirthYear] = useState(existing?.birth_year != null ? String(existing.birth_year) : "");
+  const [heightCm, setHeightCm] = useState(existing?.height_cm != null ? String(existing.height_cm) : "");
+  const [weightKg, setWeightKg] = useState(existing?.weight_kg != null ? String(existing.weight_kg) : "");
+  const [phone, setPhone] = useState(existing?.phone ?? "");
+  const [seasonsPlayed, setSeasonsPlayed] = useState(existing?.seasons_played ?? "2025/2026");
+  const [leftSeason, setLeftSeason] = useState(existing?.left_season ?? "");
+  const [bio, setBio] = useState(existing?.bio ?? "");
   const [rating, setRating] = useState(String(existing?.rating ?? 1000));
   const [photoUrl, setPhotoUrl] = useState(existing?.photo_url ?? "");
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoDrag, setPhotoDrag] = useState(false);
   const [saving, setSaving] = useState(false);
 
   async function handlePhotoFile(file?: File) {
     if (!file) return;
-    if (!file.type.startsWith("image/")) return toast.error("Diňe surat faýlyny saýlaň");
+    if (!file.type.startsWith("image/")) return toast.error("Diňe PNG, JPG, WEBP ýa-da SVG surat saýlaň");
     setPhotoBusy(true);
     try {
       const res = await uploadMedia(file, { purpose: "player" });
@@ -945,15 +985,37 @@ export function PlayerFormDialog({
   }
 
   async function submit() {
-    if (!fullName.trim()) return toast.error("Ady gerek");
+    if (!fullName.trim()) return toast.error("Oýunçynyň ady we familiýasy gerek");
+    const parsedYear = birthYear.trim() ? Number(birthYear) : null;
+    if (parsedYear !== null && (parsedYear < 1960 || parsedYear > 2018)) {
+      return toast.error("Doglan ýyly 1960–2018 aralygynda bolmaly");
+    }
+    const parsedHeight = heightCm.trim() ? Number(heightCm) : null;
+    if (parsedHeight !== null && (parsedHeight < 120 || parsedHeight > 240)) {
+      return toast.error("Boýy 120–240 sm aralygynda bolmaly");
+    }
+    const parsedWeight = weightKg.trim() ? Number(weightKg) : null;
+    if (parsedWeight !== null && (parsedWeight < 30 || parsedWeight > 180)) {
+      return toast.error("Agramy 30–180 kg aralygynda bolmaly");
+    }
+
     setSaving(true);
     const payload = {
-      team_id: team.id,
+      team_id: selectedTeamId,
       full_name: fullName.trim(),
       sport,
-      jersey_number: jersey ? Number(jersey) : null,
+      status,
+      jersey_number: jersey.trim() ? Number(jersey) : null,
       position: position.trim() || null,
       group_name: groupName.trim() || null,
+      faculty: faculty.trim() || null,
+      birth_year: parsedYear,
+      height_cm: parsedHeight,
+      weight_kg: parsedWeight,
+      phone: phone.trim() || null,
+      seasons_played: seasonsPlayed.trim() || null,
+      left_season: status === "former" ? leftSeason.trim() || "2024/2025" : null,
+      bio: bio.trim() || null,
       rating: Math.max(500, Math.min(3000, Number(rating) || 1000)),
       photo_url: photoUrl.trim() || null,
     };
@@ -962,28 +1024,152 @@ export function PlayerFormDialog({
       : await db.from("team_players").insert(payload);
     setSaving(false);
     if (error) return toast.error(error.message);
-    toast.success(existing ? "Oýunçy täzelendi" : "Oýunçy goşuldy");
+    toast.success(existing ? "Oýunçynyň maglumatlary täzelendi" : "Oýunçy bazada saklandy");
     onSaved();
   }
 
   return (
-    <DialogContent>
+    <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>
-          {team.name} — {existing ? "oýunçyny üýtget" : "oýunçy goş"}
+          {currentTeam.name} — {existing ? "oýunçynyň maglumatlaryny üýtget" : "täze oýunçy goş"}
         </DialogTitle>
       </DialogHeader>
       <div className="space-y-4">
+        {/* Photo Dropzone */}
         <div className="space-y-1.5">
-          <Label>Ady we Familiýasy *</Label>
-          <Input
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            maxLength={120}
-            placeholder="Aman Amanow"
-          />
+          <Label>Oýunçynyň suraty (faýl)</Label>
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setPhotoDrag(true);
+            }}
+            onDragLeave={() => setPhotoDrag(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setPhotoDrag(false);
+              void handlePhotoFile(e.dataTransfer.files?.[0]);
+            }}
+            className={`rounded-xl border-2 border-dashed p-3.5 transition-colors flex flex-col sm:flex-row items-center gap-4 ${
+              photoDrag ? "border-primary bg-primary/5" : "border-border bg-muted/20"
+            }`}
+          >
+            {photoUrl ? (
+              <img
+                src={photoUrl}
+                alt="Oýunçynyň suraty"
+                className="size-16 rounded-full object-cover border-2 border-primary/40 shrink-0"
+              />
+            ) : (
+              <div className="size-16 rounded-full bg-primary/10 text-primary grid place-items-center shrink-0">
+                <Upload className="size-5" />
+              </div>
+            )}
+            <div className="flex-1 min-w-0 w-full space-y-2">
+              <p className="text-xs text-muted-foreground">
+                Surat faýlyny (PNG, JPG, WEBP) şu ýere süýräp goýuň ýa-da kompýuterden saýlaň
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                  disabled={photoBusy}
+                  className="h-8 text-xs cursor-pointer flex-1 min-w-44"
+                  onChange={(e) => void handlePhotoFile(e.target.files?.[0])}
+                />
+                {photoUrl && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setPhotoUrl("")}>
+                    Aýyr
+                  </Button>
+                )}
+              </div>
+              {photoBusy && <p className="text-xs text-primary">Surat ýüklenýär...</p>}
+            </div>
+          </div>
         </div>
-        <div className="grid grid-cols-2 gap-4">
+
+        {/* Status selector */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label>Topardaky ýagdaýy</Label>
+            <div className="grid grid-cols-2 gap-1.5 rounded-lg border bg-muted/40 p-1">
+              <button
+                type="button"
+                onClick={() => setStatus("active")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  status === "active"
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <UserCheck className="size-3.5" /> Häzirki oýunçy
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatus("former")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  status === "former"
+                    ? "bg-amber-600 text-white shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Archive className="size-3.5" /> Öňki oýunçy
+              </button>
+            </div>
+          </div>
+
+          {teams && teams.length > 0 ? (
+            <div className="space-y-1.5">
+              <Label>Komanda</Label>
+              <Select value={selectedTeamId} onValueChange={setSelectedTeamId}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {teams.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <Label>Oýnan möwsümleri</Label>
+              <Input
+                value={seasonsPlayed}
+                onChange={(e) => setSeasonsPlayed(e.target.value)}
+                maxLength={60}
+                placeholder="2022/2023 – 2025/2026"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="sm:col-span-2 space-y-1.5">
+            <Label>Ady we Familiýasy *</Label>
+            <Input
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              maxLength={120}
+              placeholder="Aman Amanow"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Reýting</Label>
+            <Input
+              type="number"
+              min={500}
+              max={3000}
+              value={rating}
+              onChange={(e) => setRating(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="space-y-1.5">
             <Label>Sport görnüşi</Label>
             <Select value={sport} onValueChange={setSport}>
@@ -1000,43 +1186,139 @@ export function PlayerFormDialog({
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label>Reýting</Label>
+            <Label>Belgi (№)</Label>
             <Input
               type="number"
-              min={500}
-              max={3000}
-              value={rating}
-              onChange={(e) => setRating(e.target.value)}
+              min={0}
+              max={99}
+              value={jersey}
+              onChange={(e) => setJersey(e.target.value)}
+              placeholder="7"
             />
-          </div>
-        </div>
-        <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <Label>Belgi (№)</Label>
-            <Input type="number" min={0} max={99} value={jersey} onChange={(e) => setJersey(e.target.value)} />
           </div>
           <div className="space-y-1.5">
             <Label>Pozisiýa / Dereje</Label>
-            <Input value={position} onChange={(e) => setPosition(e.target.value)} maxLength={50} placeholder="Hüjümçi / 1-nji stol" />
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <Label>Topar / Kurs</Label>
-          <Input value={groupName} onChange={(e) => setGroupName(e.target.value)} maxLength={50} placeholder="3-A" />
-        </div>
-        <div className="space-y-1.5">
-          <Label>Oýunçynyň suraty (faýl)</Label>
-          <div className="flex items-center gap-3">
-            {photoUrl && (
-              <img src={photoUrl} alt="Oýunçy" className="size-12 rounded-full object-cover border shrink-0" />
-            )}
             <Input
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/svg+xml"
-              disabled={photoBusy}
-              onChange={(e) => void handlePhotoFile(e.target.files?.[0])}
+              value={position}
+              onChange={(e) => setPosition(e.target.value)}
+              maxLength={50}
+              placeholder="Hüjümçi / 1-nji stol"
             />
           </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label>Fakultet</Label>
+            <Input
+              value={faculty}
+              onChange={(e) => setFaculty(e.target.value)}
+              maxLength={120}
+              placeholder="Sanly tehnologiýalar fakulteti"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Topar / Kurs</Label>
+            <Input
+              value={groupName}
+              onChange={(e) => setGroupName(e.target.value)}
+              maxLength={50}
+              placeholder="NS-301 / 3-nji kurs"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="space-y-1.5">
+            <Label>Doglan ýyly</Label>
+            <Input
+              type="number"
+              min={1960}
+              max={2018}
+              value={birthYear}
+              onChange={(e) => setBirthYear(e.target.value)}
+              placeholder="2004"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Boýy (sm)</Label>
+            <Input
+              type="number"
+              min={120}
+              max={240}
+              value={heightCm}
+              onChange={(e) => setHeightCm(e.target.value)}
+              placeholder="185"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Agramy (kg)</Label>
+            <Input
+              type="number"
+              min={30}
+              max={180}
+              value={weightKg}
+              onChange={(e) => setWeightKg(e.target.value)}
+              placeholder="76"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Telefon</Label>
+            <Input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              maxLength={32}
+              placeholder="+993 65 ..."
+            />
+          </div>
+        </div>
+
+        {teams && teams.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label>Oýnan möwsümleri</Label>
+              <Input
+                value={seasonsPlayed}
+                onChange={(e) => setSeasonsPlayed(e.target.value)}
+                maxLength={60}
+                placeholder="2022/2023 – 2025/2026"
+              />
+            </div>
+            {status === "former" && (
+              <div className="space-y-1.5">
+                <Label>Topardan çykan möwsümi</Label>
+                <Input
+                  value={leftSeason}
+                  onChange={(e) => setLeftSeason(e.target.value)}
+                  maxLength={32}
+                  placeholder="2024/2025"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {(!teams || teams.length === 0) && status === "former" && (
+          <div className="space-y-1.5">
+            <Label>Topardan çykan möwsümi</Label>
+            <Input
+              value={leftSeason}
+              onChange={(e) => setLeftSeason(e.target.value)}
+              maxLength={32}
+              placeholder="2024/2025 (Uçurym / Geçdi)"
+            />
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <Label>Oýunçy barada maglumat / Gazanan üstünlikleri</Label>
+          <Textarea
+            value={bio}
+            onChange={(e) => setBio(e.target.value)}
+            maxLength={500}
+            rows={3}
+            placeholder="Meselem: 2024/2025 möwsüminiň iň gowy oýunçysy, esasy hüjümçi..."
+          />
         </div>
       </div>
       <DialogFooter>

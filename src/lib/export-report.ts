@@ -14,7 +14,8 @@ import {
   WidthType,
 } from "docx";
 import { SPORT_LABELS } from "./sports";
-import type { MvpRow, StandingRow } from "./standings";
+import { getMatchWinnerId, getParticipantId, pickBracketSize, type BracketMatch } from "./bracket";
+import type { MvpRow, ScorerRow, StandingRow } from "./standings";
 
 export interface ExportAwardRow {
   season: string;
@@ -41,6 +42,47 @@ export interface ExportMatchRow {
   lineup2?: string[];
 }
 
+export interface ExportBracketMatchRow {
+  round: "qf" | "sf" | "final" | string;
+  roundLabel: string;
+  slot: number;
+  match_date: string;
+  match_time?: string;
+  team1_name: string;
+  team2_name: string;
+  seed1?: number;
+  seed2?: number;
+  score1: number | null;
+  score2: number | null;
+  status: string;
+  winner_name?: string | null;
+  venue?: string;
+  mvp_name?: string | null;
+}
+
+export interface ExportBracketSummary {
+  bracketSize: number;
+  champion?: string | null;
+  runnerUp?: string | null;
+  matches: ExportBracketMatchRow[];
+}
+
+export interface ExportAnalyticsSummary {
+  completedMatches: number;
+  totalScored: number;
+  avgPerMatch: number;
+  bestAttack?: { name: string; value: number } | null;
+  bestDefense?: { name: string; value: number } | null;
+  bestDiff?: { name: string; value: number; winRate?: number } | null;
+}
+
+export interface ExportSections {
+  standings: boolean;
+  bracket: boolean;
+  analytics: boolean;
+  matches: boolean;
+}
+
 export interface SeasonReportPayload {
   title: string;
   subtitle: string;
@@ -48,9 +90,29 @@ export interface SeasonReportPayload {
   sportLabel: string;
   seasonCompleted: boolean;
   standings: StandingRow[];
+  topScorers?: ScorerRow[];
+  bracket?: ExportBracketSummary | null;
+  analytics?: ExportAnalyticsSummary | null;
   awards: ExportAwardRow[];
   matchMvps: MvpRow[];
   matches: ExportMatchRow[];
+  sections?: Partial<ExportSections>;
+}
+
+const DEFAULT_SECTIONS: ExportSections = {
+  standings: true,
+  bracket: true,
+  analytics: true,
+  matches: true,
+};
+
+function resolveSections(partial?: Partial<ExportSections>): ExportSections {
+  return {
+    standings: partial?.standings ?? DEFAULT_SECTIONS.standings,
+    bracket: partial?.bracket ?? DEFAULT_SECTIONS.bracket,
+    analytics: partial?.analytics ?? DEFAULT_SECTIONS.analytics,
+    matches: partial?.matches ?? DEFAULT_SECTIONS.matches,
+  };
 }
 
 function nfc(text: string | null | undefined): string {
@@ -84,9 +146,300 @@ function safeFileSlug(s: string): string {
   return cleaned || "hasabat";
 }
 
+function formatDiff(diff: number): string {
+  return diff > 0 ? `+${diff}` : String(diff);
+}
+
+function roundOrderValue(round?: string): number {
+  if (round === "qf") return 1;
+  if (round === "sf") return 2;
+  if (round === "final") return 3;
+  return 99;
+}
+
+export function getBracketRoundLabel(round: string | undefined, bracketSize: number): string {
+  if (round === "qf") return bracketSize === 6 ? "Saýlama tapgyry" : "Çärýek final";
+  if (round === "sf") return "Ýarym final";
+  if (round === "final") return "Final";
+  return "Tapgyr";
+}
+
+export function buildBracketExportSummary(
+  matches: BracketMatch[],
+  lookupName: (id: string) => string,
+  fallbackSize?: number,
+): ExportBracketSummary | null {
+  const bracketMatches = matches.filter((m) => m.details?.stage === "bracket");
+  if (bracketMatches.length === 0) return null;
+
+  const detectedSize = Number(bracketMatches[0]?.details?.bracket_size);
+  const bracketSize =
+    detectedSize === 2 || detectedSize === 4 || detectedSize === 6 || detectedSize === 8
+      ? detectedSize
+      : fallbackSize ?? pickBracketSize(bracketMatches.length + 1);
+
+  const sorted = [...bracketMatches].sort((a, b) => {
+    const rDiff = roundOrderValue(a.details?.bracket_round) - roundOrderValue(b.details?.bracket_round);
+    if (rDiff !== 0) return rDiff;
+    return (a.details?.bracket_slot ?? 0) - (b.details?.bracket_slot ?? 0);
+  });
+
+  const rows: ExportBracketMatchRow[] = sorted.map((m) => {
+    const id1 = getParticipantId(m, 1);
+    const id2 = getParticipantId(m, 2);
+    const winnerId = getMatchWinnerId(m);
+    const round = m.details?.bracket_round ?? "final";
+    return {
+      round,
+      roundLabel: getBracketRoundLabel(round, bracketSize),
+      slot: m.details?.bracket_slot ?? 0,
+      match_date: m.match_date ?? "",
+      match_time: m.match_time,
+      team1_name: id1 ? lookupName(id1) : "Garaşylýar",
+      team2_name: id2 ? lookupName(id2) : round === "sf" && bracketSize === 6 ? "BYE / Garaşylýar" : "Garaşylýar",
+      seed1: m.details?.seed1,
+      seed2: m.details?.seed2,
+      score1: m.score1,
+      score2: m.score2,
+      status: m.status,
+      winner_name: winnerId ? lookupName(winnerId) : null,
+      venue: m.venue,
+      mvp_name: m.details?.mvp_player_name ?? null,
+    };
+  });
+
+  const finalMatch = sorted.find((m) => m.details?.bracket_round === "final");
+  const championId = finalMatch ? getMatchWinnerId(finalMatch) : null;
+  const runnerUpId =
+    finalMatch && championId
+      ? getParticipantId(finalMatch, 1) === championId
+        ? getParticipantId(finalMatch, 2)
+        : getParticipantId(finalMatch, 1)
+      : null;
+
+  return {
+    bracketSize,
+    champion: championId ? lookupName(championId) : null,
+    runnerUp: runnerUpId ? lookupName(runnerUpId) : null,
+    matches: rows,
+  };
+}
+
+export function buildAnalyticsSummary(
+  standings: StandingRow[],
+  matches: Array<{ status: string }>,
+): ExportAnalyticsSummary {
+  const activeRows = standings.filter((r) => r.played > 0);
+  const completedMatches = matches.filter((m) => m.status === "completed").length;
+  const totalScored = activeRows.reduce((sum, r) => sum + r.pointsFor, 0);
+  const avgPerMatch = completedMatches > 0 ? Math.round((totalScored / completedMatches) * 10) / 10 : 0;
+
+  const bestAttackRow = [...activeRows].sort((a, b) => b.pointsFor - a.pointsFor)[0] ?? null;
+  const bestDefenseRow =
+    [...activeRows].sort((a, b) => a.pointsAgainst - b.pointsAgainst || b.played - a.played)[0] ?? null;
+  const bestDiffRow = [...activeRows].sort((a, b) => b.diff - a.diff || b.points - a.points)[0] ?? null;
+
+  return {
+    completedMatches,
+    totalScored,
+    avgPerMatch,
+    bestAttack: bestAttackRow ? { name: bestAttackRow.name, value: bestAttackRow.pointsFor } : null,
+    bestDefense: bestDefenseRow ? { name: bestDefenseRow.name, value: bestDefenseRow.pointsAgainst } : null,
+    bestDiff: bestDiffRow
+      ? { name: bestDiffRow.name, value: bestDiffRow.diff, winRate: bestDiffRow.winRate }
+      : null,
+  };
+}
+
+// ======================= CSV EXPORT (UTF-8 BOM EXCEL SAFE) =======================
+
+function csvCell(value: string | number | null | undefined): string {
+  const s = nfc(value == null ? "" : String(value));
+  if (/[",\r\n;]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function csvRow(cells: Array<string | number | null | undefined>): string {
+  return cells.map(csvCell).join(",");
+}
+
+export function buildSeasonReportCsvString(report: SeasonReportPayload): string {
+  const sections = resolveSections(report.sections);
+  const lines: string[] = [];
+  const todayStr = formatTodayDate();
+
+  lines.push(csvRow(["Sport ulgamy hasabaty", report.title]));
+  lines.push(csvRow(["Bölüm", report.subtitle]));
+  lines.push(csvRow(["Möwsüm", report.season]));
+  lines.push(csvRow(["Sport", report.sportLabel]));
+  lines.push(csvRow(["Möwsüm ýagdaýy", report.seasonCompleted ? "Tamamlandy" : "Dowam edýär"]));
+  lines.push(csvRow(["Taýýarlanan senesi", todayStr]));
+  lines.push("");
+
+  if (sections.standings && report.standings.length > 0) {
+    lines.push(csvRow(["[TURNIR TABLISASY]"]));
+    lines.push(
+      csvRow([
+        "Orun",
+        "Komanda",
+        "Oýun",
+        "Ýeňiş",
+        "Deň",
+        "Ýeňliş",
+        "Geçirilen",
+        "Goýberilen",
+        "Tapawut",
+        "Ýeňiş %",
+        "Utuk",
+        "Reýting",
+      ]),
+    );
+    report.standings.forEach((r, idx) => {
+      lines.push(
+        csvRow([
+          idx + 1,
+          r.name,
+          r.played,
+          r.wins,
+          r.draws,
+          r.losses,
+          r.pointsFor,
+          r.pointsAgainst,
+          formatDiff(r.diff),
+          `${r.winRate}%`,
+          r.points,
+          r.rating,
+        ]),
+      );
+    });
+    lines.push("");
+  }
+
+  if (sections.bracket && report.bracket && report.bracket.matches.length > 0) {
+    lines.push(csvRow([`[PLEÝ-OFF SHEMASY (${report.bracket.bracketSize} TOPAR)]`]));
+    if (report.bracket.champion) {
+      lines.push(csvRow(["Çempion", report.bracket.champion]));
+    }
+    if (report.bracket.runnerUp) {
+      lines.push(csvRow(["2-nji orun (Finalçy)", report.bracket.runnerUp]));
+    }
+    lines.push(csvRow(["Tapgyr", "Sene", "Topar 1", "Hasap", "Topar 2", "Ýeňiji", "MVP"]));
+    report.bracket.matches.forEach((m) => {
+      const t1 = m.seed1 ? `#${m.seed1} ${m.team1_name}` : m.team1_name;
+      const t2 = m.seed2 ? `#${m.seed2} ${m.team2_name}` : m.team2_name;
+      const score = m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—";
+      lines.push(
+        csvRow([m.roundLabel, m.match_date, t1, score, t2, m.winner_name ?? "—", m.mvp_name ?? "—"]),
+      );
+    });
+    lines.push("");
+  }
+
+  if (sections.analytics) {
+    if (report.analytics) {
+      lines.push(csvRow(["[TURNIR ANALITIKASI]"]));
+      lines.push(csvRow(["Görkeziji", "Baha"]));
+      lines.push(csvRow(["Tamamlanan oýun sany", report.analytics.completedMatches]));
+      lines.push(csvRow(["Jemi geçirilen gol/set", report.analytics.totalScored]));
+      lines.push(csvRow(["Ortaça oýun başyna", report.analytics.avgPerMatch]));
+      if (report.analytics.bestAttack) {
+        lines.push(
+          csvRow([
+            "Iň güýçli hüjüm",
+            `${report.analytics.bestAttack.name} (${report.analytics.bestAttack.value})`,
+          ]),
+        );
+      }
+      if (report.analytics.bestDefense) {
+        lines.push(
+          csvRow([
+            "Iň berk gorag",
+            `${report.analytics.bestDefense.name} (${report.analytics.bestDefense.value} goýberilen)`,
+          ]),
+        );
+      }
+      if (report.analytics.bestDiff) {
+        lines.push(
+          csvRow([
+            "Iň gowy tapawut (+/-)",
+            `${report.analytics.bestDiff.name} (${formatDiff(report.analytics.bestDiff.value)})`,
+          ]),
+        );
+      }
+      lines.push("");
+    }
+
+    if (report.topScorers && report.topScorers.length > 0) {
+      const totalTopGoals = report.topScorers.reduce((sum, s) => sum + s.goals, 0);
+      lines.push(csvRow(["[IŇ NETIJELI BOMBARDIRLER]"]));
+      lines.push(csvRow(["#", "Oýunçy", "Komanda", "Gollar", "Paý %"]));
+      report.topScorers.forEach((s, idx) => {
+        const share = totalTopGoals > 0 ? `${Math.round((s.goals / totalTopGoals) * 1000) / 10}%` : "0%";
+        lines.push(csvRow([idx + 1, s.name, s.team, s.goals, share]));
+      });
+      lines.push("");
+    }
+
+    if (report.awards.length > 0) {
+      lines.push(csvRow(["[MÖWSÜMIŇ BAÝRAKLARY]"]));
+      lines.push(csvRow(["Baýrak", "Oýunçy", "Komanda", "Sport", "Bellik"]));
+      report.awards.forEach((a) => {
+        lines.push(
+          csvRow([a.award_title, a.player_name, a.team_name ?? "—", SPORT_LABELS[a.sport] ?? "Umumy", a.notes ?? ""]),
+        );
+      });
+      lines.push("");
+    }
+
+    if (report.matchMvps.length > 0) {
+      lines.push(csvRow(["[OÝUN MVP LIDERLERI]"]));
+      lines.push(csvRow(["#", "Oýunçy", "Komanda", "Sport", "MVP sany"]));
+      report.matchMvps.forEach((m, idx) => {
+        lines.push(csvRow([idx + 1, m.name, m.teamName, SPORT_LABELS[m.sport] ?? m.sport, m.mvpCount]));
+      });
+      lines.push("");
+    }
+  }
+
+  if (sections.matches && report.matches.length > 0) {
+    lines.push(csvRow(["[OÝUN NETIJELERI WE POZISIÝALAR]"]));
+    lines.push(
+      csvRow(["Sene", "Wagt", "Sport", "Komanda 1", "Komanda 2", "Hasap", "Ýagdaý", "MVP", "Düzüm 1", "Düzüm 2"]),
+    );
+    report.matches.forEach((m) => {
+      const score = m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—";
+      lines.push(
+        csvRow([
+          m.match_date,
+          m.match_time?.slice(0, 5) ?? "",
+          SPORT_LABELS[m.sport] ?? m.sport,
+          m.team1_name,
+          m.team2_name,
+          score,
+          m.status,
+          m.mvp_name ?? "—",
+          m.lineup1?.join("; ") ?? "",
+          m.lineup2?.join("; ") ?? "",
+        ]),
+      );
+    });
+  }
+
+  return "\uFEFF" + lines.join("\r\n");
+}
+
+export function exportSeasonReportCsv(report: SeasonReportPayload) {
+  const csvContent = buildSeasonReportCsvString(report);
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  downloadBlob(blob, `sport-hasabat-${safeFileSlug(report.sportLabel)}-${safeFileSlug(report.season)}.csv`);
+}
+
 // ======================= DOCX EXPORT =======================
 
 const EMERALD_HEX = "047857";
+const EMERALD_DARK_HEX = "023D2D";
 const EMERALD_LIGHT_HEX = "ECFDF5";
 const GOLD_LIGHT_HEX = "FEF9C3";
 const DOCX_FONT = "Arial";
@@ -94,7 +447,7 @@ const DOCX_FONT = "Arial";
 function makeCell(text: string, opts?: { bold?: boolean; fill?: string; color?: string; align?: any }) {
   return new TableCell({
     shading: opts?.fill ? { type: ShadingType.CLEAR, fill: opts.fill } : undefined,
-    margins: { top: 80, bottom: 80, left: 100, right: 100 },
+    margins: { top: 80, bottom: 80, left: 90, right: 90 },
     children: [
       new Paragraph({
         alignment: opts?.align ?? AlignmentType.LEFT,
@@ -103,7 +456,7 @@ function makeCell(text: string, opts?: { bold?: boolean; fill?: string; color?: 
             text: nfc(text) || "—",
             bold: opts?.bold,
             color: opts?.color,
-            size: 19,
+            size: 18,
             font: DOCX_FONT,
           }),
         ],
@@ -112,7 +465,8 @@ function makeCell(text: string, opts?: { bold?: boolean; fill?: string; color?: 
   });
 }
 
-export async function exportSeasonReportDocx(report: SeasonReportPayload) {
+export function buildSeasonReportDocxDocument(report: SeasonReportPayload): Document {
+  const sections = resolveSections(report.sections);
   const children: Array<Paragraph | Table> = [];
   const todayStr = formatTodayDate();
 
@@ -146,8 +500,8 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
     }),
   );
 
-  // Top 3 podium if standings exist
-  if (report.standings.length > 0) {
+  // Standings & Podium
+  if (sections.standings && report.standings.length > 0) {
     const podium = report.standings.slice(0, 3);
     children.push(
       new Paragraph({
@@ -199,12 +553,6 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
           ),
         ],
       }),
-    );
-  }
-
-  // Standings table
-  if (report.standings.length > 0) {
-    children.push(
       new Paragraph({
         heading: HeadingLevel.HEADING_2,
         spacing: { before: 240, after: 100 },
@@ -229,7 +577,9 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
               makeCell("Ý", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
               makeCell("D", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
               makeCell("Ý-ş", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
+              makeCell("F:G", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
               makeCell("Tap", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
+              makeCell("Ý%", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
               makeCell("Utuk", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
               makeCell("Reýting", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.RIGHT }),
             ],
@@ -244,10 +594,12 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
                   makeCell(String(r.wins), { align: AlignmentType.CENTER, fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined }),
                   makeCell(String(r.draws), { align: AlignmentType.CENTER, fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined }),
                   makeCell(String(r.losses), { align: AlignmentType.CENTER, fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined }),
-                  makeCell(r.diff > 0 ? `+${r.diff}` : String(r.diff), {
+                  makeCell(`${r.pointsFor}:${r.pointsAgainst}`, { align: AlignmentType.CENTER, fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined }),
+                  makeCell(formatDiff(r.diff), {
                     align: AlignmentType.CENTER,
                     fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined,
                   }),
+                  makeCell(`${r.winRate}%`, { align: AlignmentType.CENTER, fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined }),
                   makeCell(String(r.points), {
                     bold: true,
                     color: EMERALD_HEX,
@@ -266,15 +618,15 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
     );
   }
 
-  // Season & Match MVPs
-  if (report.awards.length > 0 || report.matchMvps.length > 0) {
+  // Bracket Results
+  if (sections.bracket && report.bracket && report.bracket.matches.length > 0) {
     children.push(
       new Paragraph({
         heading: HeadingLevel.HEADING_2,
-        spacing: { before: 240, after: 100 },
+        spacing: { before: 240, after: 80 },
         children: [
           new TextRun({
-            text: "Möwsümiň iň gowy oýunçylary we Baýraklar",
+            text: nfc(`Pleý-off shemasynyň netijeleri (${report.bracket.bracketSize} topar)`),
             bold: true,
             color: EMERALD_HEX,
             size: 26,
@@ -284,69 +636,266 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
       }),
     );
 
-    if (report.awards.length > 0) {
+    if (report.bracket.champion) {
+      children.push(
+        new Paragraph({
+          spacing: { after: 100 },
+          children: [
+            new TextRun({
+              text: nfc(
+                `Çempion: ${report.bracket.champion}${
+                  report.bracket.runnerUp ? ` · Finalçy (2-nji orun): ${report.bracket.runnerUp}` : ""
+                }`,
+              ),
+              bold: true,
+              color: EMERALD_DARK_HEX,
+              size: 21,
+              font: DOCX_FONT,
+            }),
+          ],
+        }),
+      );
+    }
+
+    children.push(
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        rows: [
+          new TableRow({
+            children: [
+              makeCell("Tapgyr", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+              makeCell("Duşuşyk", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+              makeCell("Hasap", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
+              makeCell("Ýeňiji", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+              makeCell("Sene / MVP", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+            ],
+          }),
+          ...report.bracket.matches.map((m, idx) => {
+            const t1 = m.seed1 ? `#${m.seed1} ${m.team1_name}` : m.team1_name;
+            const t2 = m.seed2 ? `#${m.seed2} ${m.team2_name}` : m.team2_name;
+            const scoreStr = m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—";
+            const fill = m.round === "final" ? GOLD_LIGHT_HEX : idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined;
+            return new TableRow({
+              children: [
+                makeCell(m.roundLabel, { bold: m.round === "final", fill }),
+                makeCell(`${t1} vs ${t2}`, { fill }),
+                makeCell(scoreStr, { bold: true, align: AlignmentType.CENTER, fill }),
+                makeCell(m.winner_name ?? "Garaşylýar", {
+                  bold: Boolean(m.winner_name),
+                  color: m.winner_name ? EMERALD_HEX : undefined,
+                  fill,
+                }),
+                makeCell(`${m.match_date}${m.mvp_name ? `\nMVP: ${m.mvp_name}` : ""}`, { fill }),
+              ],
+            });
+          }),
+        ],
+      }),
+    );
+  }
+
+  // Analytics, Top Scorers, Season Awards & Match MVPs
+  if (sections.analytics) {
+    const hasAnalytics = Boolean(report.analytics);
+    const hasScorers = Boolean(report.topScorers && report.topScorers.length > 0);
+    if (hasAnalytics || hasScorers) {
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_2,
+          spacing: { before: 240, after: 100 },
+          children: [
+            new TextRun({
+              text: "Turnir analitikasy we Iň netijeli bombardirler",
+              bold: true,
+              color: EMERALD_HEX,
+              size: 26,
+              font: DOCX_FONT,
+            }),
+          ],
+        }),
+      );
+    }
+
+    if (report.analytics) {
+      const a = report.analytics;
       children.push(
         new Table({
           width: { size: 100, type: WidthType.PERCENTAGE },
           rows: [
             new TableRow({
               children: [
-                makeCell("Baýrak", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
-                makeCell("Oýunçy", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
-                makeCell("Komanda", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
-                makeCell("Sport", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                makeCell("Görkeziji", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                makeCell("Netije", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
               ],
             }),
-            ...report.awards.map(
-              (a) =>
-                new TableRow({
-                  children: [
-                    makeCell(a.award_title, { bold: true }),
-                    makeCell(a.player_name),
-                    makeCell(a.team_name ?? "—"),
-                    makeCell(SPORT_LABELS[a.sport] ?? "Umumy"),
-                  ],
+            new TableRow({
+              children: [
+                makeCell("Tamamlanan oýunlar / Jemi gol-set", { bold: true }),
+                makeCell(`${a.completedMatches} oýun · ${a.totalScored} jemi (ortaça ${a.avgPerMatch} / oýun)`),
+              ],
+            }),
+            new TableRow({
+              children: [
+                makeCell("Iň güýçli hüjüm", { bold: true, fill: EMERALD_LIGHT_HEX }),
+                makeCell(a.bestAttack ? `${a.bestAttack.name} (${a.bestAttack.value} geçirilen)` : "—", {
+                  fill: EMERALD_LIGHT_HEX,
                 }),
-            ),
+              ],
+            }),
+            new TableRow({
+              children: [
+                makeCell("Iň berk gorag", { bold: true }),
+                makeCell(a.bestDefense ? `${a.bestDefense.name} (${a.bestDefense.value} goýberilen)` : "—"),
+              ],
+            }),
+            new TableRow({
+              children: [
+                makeCell("Iň gowy tapawut (+/-)", { bold: true, fill: EMERALD_LIGHT_HEX }),
+                makeCell(
+                  a.bestDiff
+                    ? `${a.bestDiff.name} (${formatDiff(a.bestDiff.value)}${
+                        a.bestDiff.winRate != null ? `, ${a.bestDiff.winRate}% ýeňiş` : ""
+                      })`
+                    : "—",
+                  { fill: EMERALD_LIGHT_HEX },
+                ),
+              ],
+            }),
           ],
         }),
       );
     }
 
-    if (report.matchMvps.length > 0) {
+    if (report.topScorers && report.topScorers.length > 0) {
+      const totalGoals = report.topScorers.reduce((sum, s) => sum + s.goals, 0);
       children.push(
         new Paragraph({
-          spacing: { before: 140, after: 80 },
+          spacing: { before: 160, after: 80 },
           children: [
             new TextRun({
-              text: "Oýunlaryň iň gowy oýunçylary (Match MVP sanawy):",
+              text: nfc(
+                report.sportLabel === SPORT_LABELS.mini_futbol
+                  ? "Iň netijeli bombardirler:"
+                  : "Möwsümiň iň netijeli bombardirleri (Kiçi-futbol):",
+              ),
               bold: true,
-              size: 21,
+              color: EMERALD_DARK_HEX,
+              size: 22,
               font: DOCX_FONT,
             }),
           ],
         }),
-        ...report.matchMvps.slice(0, 12).map(
-          (m, idx) =>
-            new Paragraph({
-              spacing: { after: 40 },
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          rows: [
+            new TableRow({
               children: [
-                new TextRun({
-                  text: nfc(
-                    `${idx + 1}. ${m.name} (${m.teamName}) — ${SPORT_LABELS[m.sport] ?? m.sport}: ${m.mvpCount} gezek MVP`,
-                  ),
-                  size: 19,
-                  font: DOCX_FONT,
-                }),
+                makeCell("#", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                makeCell("Oýunçy", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                makeCell("Komanda", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                makeCell("Gol sany", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.CENTER }),
+                makeCell("Paý %", { bold: true, fill: EMERALD_HEX, color: "FFFFFF", align: AlignmentType.RIGHT }),
               ],
             }),
-        ),
+            ...report.topScorers.slice(0, 15).map((s, idx) => {
+              const share = totalGoals > 0 ? `${Math.round((s.goals / totalGoals) * 1000) / 10}%` : "0%";
+              const fill = idx === 0 ? GOLD_LIGHT_HEX : idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined;
+              return new TableRow({
+                children: [
+                  makeCell(String(idx + 1), { bold: idx === 0, fill }),
+                  makeCell(s.name, { bold: true, fill }),
+                  makeCell(s.team, { fill }),
+                  makeCell(String(s.goals), { bold: true, color: EMERALD_HEX, align: AlignmentType.CENTER, fill }),
+                  makeCell(share, { align: AlignmentType.RIGHT, fill }),
+                ],
+              });
+            }),
+          ],
+        }),
       );
+    }
+
+    if (report.awards.length > 0 || report.matchMvps.length > 0) {
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_2,
+          spacing: { before: 220, after: 100 },
+          children: [
+            new TextRun({
+              text: "Möwsümiň iň gowy oýunçylary we Baýraklar",
+              bold: true,
+              color: EMERALD_HEX,
+              size: 26,
+              font: DOCX_FONT,
+            }),
+          ],
+        }),
+      );
+
+      if (report.awards.length > 0) {
+        children.push(
+          new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            rows: [
+              new TableRow({
+                children: [
+                  makeCell("Baýrak", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                  makeCell("Oýunçy", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                  makeCell("Komanda", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                  makeCell("Sport", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
+                ],
+              }),
+              ...report.awards.map(
+                (a) =>
+                  new TableRow({
+                    children: [
+                      makeCell(a.award_title, { bold: true }),
+                      makeCell(a.player_name),
+                      makeCell(a.team_name ?? "—"),
+                      makeCell(SPORT_LABELS[a.sport] ?? "Umumy"),
+                    ],
+                  }),
+              ),
+            ],
+          }),
+        );
+      }
+
+      if (report.matchMvps.length > 0) {
+        children.push(
+          new Paragraph({
+            spacing: { before: 140, after: 80 },
+            children: [
+              new TextRun({
+                text: "Oýunlaryň iň gowy oýunçylary (Match MVP sanawy):",
+                bold: true,
+                size: 21,
+                font: DOCX_FONT,
+              }),
+            ],
+          }),
+          ...report.matchMvps.slice(0, 12).map(
+            (m, idx) =>
+              new Paragraph({
+                spacing: { after: 40 },
+                children: [
+                  new TextRun({
+                    text: nfc(
+                      `${idx + 1}. ${m.name} (${m.teamName}) — ${SPORT_LABELS[m.sport] ?? m.sport}: ${m.mvpCount} gezek MVP`,
+                    ),
+                    size: 19,
+                    font: DOCX_FONT,
+                  }),
+                ],
+              }),
+          ),
+        );
+      }
     }
   }
 
   // Matches with MVPs and lineups/positions
-  if (report.matches.length > 0) {
+  if (sections.matches && report.matches.length > 0) {
     children.push(
       new Paragraph({
         heading: HeadingLevel.HEADING_2,
@@ -378,7 +927,7 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
               makeCell("Iň gowy oýunçy / Pozisiýalar", { bold: true, fill: EMERALD_HEX, color: "FFFFFF" }),
             ],
           }),
-          ...report.matches.slice(0, 40).map((m, idx) => {
+          ...report.matches.slice(0, 50).map((m, idx) => {
             const notesParts: string[] = [];
             if (m.mvp_name) notesParts.push(`MVP: ${m.mvp_name}`);
             if (m.lineup1 && m.lineup1.length > 0) notesParts.push(`${m.team1_name}: ${m.lineup1.join(", ")}`);
@@ -408,7 +957,7 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
     );
   }
 
-  const doc = new Document({
+  return new Document({
     styles: {
       default: {
         document: {
@@ -425,7 +974,10 @@ export async function exportSeasonReportDocx(report: SeasonReportPayload) {
       },
     ],
   });
+}
 
+export async function exportSeasonReportDocx(report: SeasonReportPayload) {
+  const doc = buildSeasonReportDocxDocument(report);
   const blob = await Packer.toBlob(doc);
   downloadBlob(blob, `sport-hasabat-${safeFileSlug(report.sportLabel)}-${safeFileSlug(report.season)}.docx`);
 }
@@ -493,6 +1045,7 @@ async function exportSeasonReportPdfVector(
   fonts: { regular: string; bold: string },
   logoPng: string | null,
 ) {
+  const sections = resolveSections(report.sections);
   const pdf = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
   pdf.addFileToVFS("DejaVuSans.ttf", fonts.regular);
   pdf.addFont("DejaVuSans.ttf", "DejaVuSans", "normal");
@@ -502,7 +1055,7 @@ async function exportSeasonReportPdfVector(
   const W = pdf.internal.pageSize.getWidth(); // 595.28
   const H = pdf.internal.pageSize.getHeight(); // 841.89
   const PAD = 34;
-  const CONTENT_W = W - PAD * 2;
+  const CONTENT_W = W - PAD * 2; // 527.28
   const MAX_Y = H - 46;
   const todayStr = formatTodayDate();
 
@@ -563,8 +1116,8 @@ async function exportSeasonReportPdfVector(
     y += 14;
   };
 
-  // Podium Summary
-  if (report.standings.length > 0) {
+  // Podium Summary + Full Standings Table
+  if (sections.standings && report.standings.length > 0) {
     drawSectionTitle("Möwsümiň baýrakly orunlary");
     const podium = report.standings.slice(0, 3);
     const gap = 10;
@@ -600,21 +1153,20 @@ async function exportSeasonReportPdfVector(
       pdf.text(nfc(`${p.points} utuk · Reýting: ${p.rating}`), x + 9, y + 46);
     });
     y += cardH + 18;
-  }
 
-  // Standings Table
-  if (report.standings.length > 0) {
     drawSectionTitle(`Liga tablisasy — ${report.sportLabel}`);
     const cols = [
-      { label: "#", w: 24 },
-      { label: "Komanda", w: 185 },
-      { label: "O", w: 38 },
-      { label: "Ý", w: 38 },
-      { label: "D", w: 38 },
-      { label: "Ý-ş", w: 38 },
-      { label: "Tap", w: 48 },
-      { label: "Utuk", w: 54 },
-      { label: "Reýting", w: CONTENT_W - (24 + 185 + 38 + 38 + 38 + 38 + 48 + 54) },
+      { label: "#", w: 20 },
+      { label: "Komanda", w: 155 },
+      { label: "O", w: 26 },
+      { label: "Ý", w: 26 },
+      { label: "D", w: 26 },
+      { label: "Ý-ş", w: 28 },
+      { label: "F:G", w: 48 },
+      { label: "Tap", w: 38 },
+      { label: "Ý%", w: 42 },
+      { label: "Utuk", w: 44 },
+      { label: "Reýting", w: CONTENT_W - (20 + 155 + 26 + 26 + 26 + 28 + 48 + 38 + 42 + 44) },
     ];
     const rowH = 21;
 
@@ -623,8 +1175,8 @@ async function exportSeasonReportPdfVector(
       pdf.rect(PAD, y, CONTENT_W, rowH, "F");
       pdf.setTextColor(255, 255, 255);
       pdf.setFont("DejaVuSans", "bold");
-      pdf.setFontSize(8.5);
-      let cx = PAD + 6;
+      pdf.setFontSize(8);
+      let cx = PAD + 5;
       cols.forEach((c) => {
         pdf.text(nfc(c.label), cx, y + 13.5);
         cx += c.w;
@@ -650,7 +1202,7 @@ async function exportSeasonReportPdfVector(
       pdf.setLineWidth(0.5);
       pdf.rect(PAD, y, CONTENT_W, rowH, "FD");
 
-      const nameTrimmed = pdf.splitTextToSize(nfc(r.name), cols[1].w - 10)[0] ?? nfc(r.name);
+      const nameTrimmed = pdf.splitTextToSize(nfc(r.name), cols[1].w - 8)[0] ?? nfc(r.name);
       const vals = [
         String(idx + 1),
         nameTrimmed,
@@ -658,19 +1210,25 @@ async function exportSeasonReportPdfVector(
         String(r.wins),
         String(r.draws),
         String(r.losses),
-        r.diff > 0 ? `+${r.diff}` : String(r.diff),
+        `${r.pointsFor}:${r.pointsAgainst}`,
+        formatDiff(r.diff),
+        `${r.winRate}%`,
         String(r.points),
         String(r.rating),
       ];
-      let cx = PAD + 6;
-      pdf.setFontSize(8.5);
+      let cx = PAD + 5;
+      pdf.setFontSize(8);
       vals.forEach((v, cIdx) => {
-        if (cIdx === 7) {
+        if (cIdx === 9) {
+          pdf.setTextColor(4, 120, 87);
+        } else if (cIdx === 7 && r.diff < 0) {
+          pdf.setTextColor(190, 18, 60);
+        } else if (cIdx === 7 && r.diff > 0) {
           pdf.setTextColor(4, 120, 87);
         } else {
           pdf.setTextColor(17, 24, 39);
         }
-        pdf.setFont("DejaVuSans", cIdx === 1 || cIdx === 7 ? "bold" : "normal");
+        pdf.setFont("DejaVuSans", cIdx === 1 || cIdx === 9 ? "bold" : "normal");
         pdf.text(nfc(v), cx, y + 13.5);
         cx += cols[cIdx].w;
       });
@@ -679,38 +1237,264 @@ async function exportSeasonReportPdfVector(
     y += 16;
   }
 
-  // Season Awards + Match MVPs
-  if (report.awards.length > 0 || report.matchMvps.length > 0) {
-    drawSectionTitle("Möwsümiň we oýunlaryň iň gowy oýunçylary");
-    report.awards.forEach((a) => {
-      const text = nfc(`★ ${a.award_title}: ${a.player_name} (${a.team_name ?? "—"})`);
+  // Bracket Results
+  if (sections.bracket && report.bracket && report.bracket.matches.length > 0) {
+    drawSectionTitle(`Pleý-off shemasynyň netijeleri (${report.bracket.bracketSize} topar)`);
+
+    if (report.bracket.champion) {
+      ensureSpace(38);
+      pdf.setFillColor(254, 249, 195); // #FEF9C3
+      pdf.setDrawColor(229, 185, 78); // #E5B94E
+      pdf.setLineWidth(1);
+      pdf.rect(PAD, y, CONTENT_W, 28, "FD");
+      pdf.setTextColor(2, 61, 45);
       pdf.setFont("DejaVuSans", "bold");
       pdf.setFontSize(9.5);
-      const lines = pdf.splitTextToSize(text, CONTENT_W - 12);
-      ensureSpace(lines.length * 13 + 6);
-      pdf.setTextColor(2, 61, 45);
-      pdf.text(lines, PAD + 6, y);
-      y += lines.length * 13 + 4;
-    });
-    report.matchMvps.slice(0, 12).forEach((m, idx) => {
-      const text = nfc(
-        `${idx + 1}. ${m.name} (${m.teamName}) — ${SPORT_LABELS[m.sport] ?? m.sport}: ${m.mvpCount} gezek oýnuň MVP-si`,
+      const champLine = nfc(
+        `Çempion: ${report.bracket.champion}${
+          report.bracket.runnerUp ? `   ·   Finalçy (2-nji orun): ${report.bracket.runnerUp}` : ""
+        }`,
       );
-      pdf.setFont("DejaVuSans", "normal");
-      pdf.setFontSize(9);
-      const lines = pdf.splitTextToSize(text, CONTENT_W - 12);
-      ensureSpace(lines.length * 12 + 4);
-      pdf.setTextColor(31, 41, 55);
-      pdf.text(lines, PAD + 6, y);
-      y += lines.length * 12 + 3;
+      pdf.text(champLine, PAD + 10, y + 17.5);
+      y += 36;
+    }
+
+    const bCols = [
+      { label: "Tapgyr", w: 92 },
+      { label: "Komanda 1", w: 142 },
+      { label: "Hasap", w: 50 },
+      { label: "Komanda 2", w: 142 },
+      { label: "Ýeňiji", w: CONTENT_W - (92 + 142 + 50 + 142) },
+    ];
+    const bRowH = 21;
+
+    const drawBracketHeader = () => {
+      pdf.setFillColor(2, 61, 45);
+      pdf.rect(PAD, y, CONTENT_W, bRowH, "F");
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont("DejaVuSans", "bold");
+      pdf.setFontSize(8);
+      let cx = PAD + 6;
+      bCols.forEach((c) => {
+        pdf.text(nfc(c.label), cx, y + 13.5);
+        cx += c.w;
+      });
+      y += bRowH;
+    };
+
+    ensureSpace(bRowH * 2);
+    drawBracketHeader();
+
+    report.bracket.matches.forEach((m, idx) => {
+      if (y + bRowH > MAX_Y) {
+        pdf.addPage();
+        y = PAD;
+        drawBracketHeader();
+      }
+      if (m.round === "final") {
+        pdf.setFillColor(254, 252, 232);
+      } else if (idx % 2 === 1) {
+        pdf.setFillColor(240, 253, 244);
+      } else {
+        pdf.setFillColor(255, 255, 255);
+      }
+      pdf.setDrawColor(229, 231, 235);
+      pdf.setLineWidth(0.5);
+      pdf.rect(PAD, y, CONTENT_W, bRowH, "FD");
+
+      const t1 = pdf.splitTextToSize(
+        nfc(m.seed1 ? `#${m.seed1} ${m.team1_name}` : m.team1_name),
+        bCols[1].w - 8,
+      )[0];
+      const t2 = pdf.splitTextToSize(
+        nfc(m.seed2 ? `#${m.seed2} ${m.team2_name}` : m.team2_name),
+        bCols[3].w - 8,
+      )[0];
+      const winnerStr = pdf.splitTextToSize(nfc(m.winner_name ?? "Garaşylýar"), bCols[4].w - 8)[0];
+      const scoreStr = m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—";
+
+      const vals = [m.roundLabel, t1 ?? "", scoreStr, t2 ?? "", winnerStr ?? ""];
+      let cx = PAD + 6;
+      pdf.setFontSize(8);
+      vals.forEach((v, cIdx) => {
+        if (cIdx === 4 && m.winner_name) {
+          pdf.setTextColor(4, 120, 87);
+          pdf.setFont("DejaVuSans", "bold");
+        } else if (cIdx === 0 || cIdx === 2) {
+          pdf.setTextColor(2, 61, 45);
+          pdf.setFont("DejaVuSans", "bold");
+        } else {
+          pdf.setTextColor(17, 24, 39);
+          pdf.setFont("DejaVuSans", "normal");
+        }
+        pdf.text(nfc(v), cx, y + 13.5);
+        cx += bCols[cIdx].w;
+      });
+      y += bRowH;
     });
-    y += 12;
+    y += 16;
+  }
+
+  // Tournament Analytics & Top Scorers
+  if (sections.analytics) {
+    if (report.analytics) {
+      drawSectionTitle("Turnir analitikasy we netijelilik");
+      const a = report.analytics;
+      const boxGap = 10;
+      const boxW = (CONTENT_W - boxGap) / 2;
+      const boxH = 44;
+      const kpis = [
+        {
+          label: "Tamamlanan oýunlar / Jemi",
+          val: `${a.completedMatches} oýun · ${a.totalScored} jemi (${a.avgPerMatch}/oýun)`,
+        },
+        {
+          label: "Iň güýçli hüjüm",
+          val: a.bestAttack ? `${a.bestAttack.name} (${a.bestAttack.value} geçirilen)` : "Maglumat ýok",
+        },
+        {
+          label: "Iň berk gorag",
+          val: a.bestDefense ? `${a.bestDefense.name} (${a.bestDefense.value} goýberilen)` : "Maglumat ýok",
+        },
+        {
+          label: "Iň gowy tapawut (+/-)",
+          val: a.bestDiff
+            ? `${a.bestDiff.name} (${formatDiff(a.bestDiff.value)}${
+                a.bestDiff.winRate != null ? `, ${a.bestDiff.winRate}% ýeňiş` : ""
+              })`
+            : "Maglumat ýok",
+        },
+      ];
+
+      ensureSpace(boxH * 2 + boxGap + 12);
+      kpis.forEach((k, idx) => {
+        const col = idx % 2;
+        const row = Math.floor(idx / 2);
+        const bx = PAD + col * (boxW + boxGap);
+        const by = y + row * (boxH + 8);
+        pdf.setFillColor(249, 250, 251);
+        pdf.setDrawColor(209, 213, 219);
+        pdf.setLineWidth(0.7);
+        pdf.rect(bx, by, boxW, boxH, "FD");
+
+        pdf.setTextColor(75, 85, 99);
+        pdf.setFont("DejaVuSans", "normal");
+        pdf.setFontSize(8);
+        pdf.text(nfc(k.label), bx + 10, by + 16);
+
+        pdf.setTextColor(2, 61, 45);
+        pdf.setFont("DejaVuSans", "bold");
+        pdf.setFontSize(9.5);
+        const vLine = pdf.splitTextToSize(nfc(k.val), boxW - 20)[0] ?? nfc(k.val);
+        pdf.text(vLine, bx + 10, by + 33);
+      });
+      y += boxH * 2 + 22;
+    }
+
+    if (report.topScorers && report.topScorers.length > 0) {
+      drawSectionTitle(
+        report.sportLabel === SPORT_LABELS.mini_futbol
+          ? "Iň netijeli bombardirler"
+          : "Möwsümiň iň netijeli bombardirleri (Kiçi-futbol)",
+      );
+      const totalGoals = report.topScorers.reduce((sum, s) => sum + s.goals, 0);
+      const sCols = [
+        { label: "#", w: 28 },
+        { label: "Oýunçy", w: 195 },
+        { label: "Komanda", w: 175 },
+        { label: "Gollar", w: 65 },
+        { label: "Paý %", w: CONTENT_W - (28 + 195 + 175 + 65) },
+      ];
+      const sRowH = 21;
+
+      const drawScorerHeader = () => {
+        pdf.setFillColor(4, 120, 87);
+        pdf.rect(PAD, y, CONTENT_W, sRowH, "F");
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFont("DejaVuSans", "bold");
+        pdf.setFontSize(8.5);
+        let cx = PAD + 6;
+        sCols.forEach((c) => {
+          pdf.text(nfc(c.label), cx, y + 13.5);
+          cx += c.w;
+        });
+        y += sRowH;
+      };
+
+      ensureSpace(sRowH * 2);
+      drawScorerHeader();
+
+      report.topScorers.slice(0, 15).forEach((s, idx) => {
+        if (y + sRowH > MAX_Y) {
+          pdf.addPage();
+          y = PAD;
+          drawScorerHeader();
+        }
+        if (idx === 0) {
+          pdf.setFillColor(254, 249, 195);
+        } else if (idx % 2 === 1) {
+          pdf.setFillColor(240, 253, 244);
+        } else {
+          pdf.setFillColor(255, 255, 255);
+        }
+        pdf.setDrawColor(229, 231, 235);
+        pdf.setLineWidth(0.5);
+        pdf.rect(PAD, y, CONTENT_W, sRowH, "FD");
+
+        const share = totalGoals > 0 ? `${Math.round((s.goals / totalGoals) * 1000) / 10}%` : "0%";
+        const vals = [
+          String(idx + 1),
+          pdf.splitTextToSize(nfc(s.name), sCols[1].w - 10)[0] ?? nfc(s.name),
+          pdf.splitTextToSize(nfc(s.team), sCols[2].w - 10)[0] ?? nfc(s.team),
+          String(s.goals),
+          share,
+        ];
+        let cx = PAD + 6;
+        pdf.setFontSize(8.5);
+        vals.forEach((v, cIdx) => {
+          pdf.setTextColor(cIdx === 3 ? 4 : 17, cIdx === 3 ? 120 : 24, cIdx === 3 ? 87 : 39);
+          pdf.setFont("DejaVuSans", cIdx === 1 || cIdx === 3 ? "bold" : "normal");
+          pdf.text(nfc(v), cx, y + 13.5);
+          cx += sCols[cIdx].w;
+        });
+        y += sRowH;
+      });
+      y += 16;
+    }
+
+    // Season Awards + Match MVPs
+    if (report.awards.length > 0 || report.matchMvps.length > 0) {
+      drawSectionTitle("Möwsümiň we oýunlaryň iň gowy oýunçylary");
+      report.awards.forEach((a) => {
+        const text = nfc(`★ ${a.award_title}: ${a.player_name} (${a.team_name ?? "—"})`);
+        pdf.setFont("DejaVuSans", "bold");
+        pdf.setFontSize(9.5);
+        const lines = pdf.splitTextToSize(text, CONTENT_W - 12);
+        ensureSpace(lines.length * 13 + 6);
+        pdf.setTextColor(2, 61, 45);
+        pdf.text(lines, PAD + 6, y);
+        y += lines.length * 13 + 4;
+      });
+      report.matchMvps.slice(0, 12).forEach((m, idx) => {
+        const text = nfc(
+          `${idx + 1}. ${m.name} (${m.teamName}) — ${SPORT_LABELS[m.sport] ?? m.sport}: ${m.mvpCount} gezek oýnuň MVP-si`,
+        );
+        pdf.setFont("DejaVuSans", "normal");
+        pdf.setFontSize(9);
+        const lines = pdf.splitTextToSize(text, CONTENT_W - 12);
+        ensureSpace(lines.length * 12 + 4);
+        pdf.setTextColor(31, 41, 55);
+        pdf.text(lines, PAD + 6, y);
+        y += lines.length * 12 + 3;
+      });
+      y += 12;
+    }
   }
 
   // Matches + MVPs + Lineups
-  if (report.matches.length > 0) {
+  if (sections.matches && report.matches.length > 0) {
     drawSectionTitle("Oýun netijeleri, MVP we Oýunçylaryň pozisiýalary");
-    report.matches.slice(0, 40).forEach((m, idx) => {
+    report.matches.slice(0, 50).forEach((m, idx) => {
       const scoreText = m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "Meýilleşdirilen";
       const headerStr = nfc(
         `${m.match_date} · ${SPORT_LABELS[m.sport] ?? m.sport} — ${m.team1_name} vs ${m.team2_name} (${scoreText})`,
@@ -772,6 +1556,7 @@ async function exportSeasonReportPdfVector(
 }
 
 async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, logoPng: string | null) {
+  const sections = resolveSections(report.sections);
   if (typeof document !== "undefined" && document.fonts?.ready) {
     await document.fonts.ready;
   }
@@ -853,14 +1638,56 @@ async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, 
     y += 24;
   };
 
-  if (report.standings.length > 0) {
+  if (sections.standings && report.standings.length > 0) {
     drawSectionTitle(`Liga tablisasy — ${report.sportLabel}`);
     report.standings.forEach((r, idx) => {
       ensureSpace(36);
       ctx.fillStyle = "#111827";
       ctx.font = "500 16px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
-      ctx.fillText(nfc(`${idx + 1}. ${r.name} — ${r.points} utuk (O: ${r.played}, Ý: ${r.wins}, Reýting: ${r.rating})`), PAD, y);
+      ctx.fillText(
+        nfc(
+          `${idx + 1}. ${r.name} — ${r.points} utuk (O: ${r.played}, Ý: ${r.wins}, F:G ${r.pointsFor}:${r.pointsAgainst}, Tap: ${formatDiff(r.diff)}, Ý%: ${r.winRate}%, Reýting: ${r.rating})`,
+        ),
+        PAD,
+        y,
+      );
       y += 28;
+    });
+    y += 14;
+  }
+
+  if (sections.bracket && report.bracket && report.bracket.matches.length > 0) {
+    drawSectionTitle(`Pleý-off shemasynyň netijeleri (${report.bracket.bracketSize} topar)`);
+    if (report.bracket.champion) {
+      ensureSpace(34);
+      ctx.fillStyle = "#023D2D";
+      ctx.font = "700 18px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+      ctx.fillText(nfc(`Çempion: ${report.bracket.champion}`), PAD, y);
+      y += 30;
+    }
+    report.bracket.matches.forEach((m) => {
+      ensureSpace(32);
+      ctx.fillStyle = "#111827";
+      ctx.font = "500 16px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+      const score = m.status === "completed" ? `${m.score1 ?? 0}:${m.score2 ?? 0}` : "—";
+      ctx.fillText(
+        nfc(`${m.roundLabel}: ${m.team1_name} vs ${m.team2_name} (${score})${m.winner_name ? ` → Ýeňiji: ${m.winner_name}` : ""}`),
+        PAD,
+        y,
+      );
+      y += 26;
+    });
+    y += 14;
+  }
+
+  if (sections.analytics && report.topScorers && report.topScorers.length > 0) {
+    drawSectionTitle("Iň netijeli bombardirler");
+    report.topScorers.slice(0, 15).forEach((s, idx) => {
+      ensureSpace(32);
+      ctx.fillStyle = "#111827";
+      ctx.font = "500 16px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+      ctx.fillText(nfc(`${idx + 1}. ${s.name} (${s.team}) — ${s.goals} gol`), PAD, y);
+      y += 26;
     });
   }
 

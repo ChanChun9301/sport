@@ -45,16 +45,25 @@ CREATE TABLE IF NOT EXISTS teams (
 CREATE INDEX IF NOT EXISTS idx_teams_sport ON teams (sport);
 
 CREATE TABLE IF NOT EXISTS team_players (
-  id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
-  team_id       TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-  sport         TEXT NOT NULL DEFAULT 'voleybol',
-  full_name     TEXT NOT NULL,
-  jersey_number INTEGER,
-  position      TEXT,
-  group_name    TEXT,
-  photo_url     TEXT,
-  rating        INTEGER NOT NULL DEFAULT 1000,
-  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  id             TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  team_id        TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  sport          TEXT NOT NULL DEFAULT 'voleybol',
+  full_name      TEXT NOT NULL,
+  jersey_number  INTEGER,
+  position       TEXT,
+  group_name     TEXT,
+  photo_url      TEXT,
+  rating         INTEGER NOT NULL DEFAULT 1000,
+  status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','former')),
+  seasons_played TEXT,
+  left_season    TEXT,
+  faculty        TEXT,
+  birth_year     INTEGER,
+  phone          TEXT,
+  height_cm      INTEGER,
+  weight_kg      INTEGER,
+  bio            TEXT,
+  created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_team_players_team ON team_players (team_id);
 
