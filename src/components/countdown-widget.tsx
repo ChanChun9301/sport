@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "motion/react";
-import { SPORT_LABELS } from "@/lib/sports";
+import { SPORT_LABELS, getMatchSportLabel } from "@/lib/sports";
 import {
   getWatchedReminders,
   parseEventTimestamp,
@@ -27,10 +27,12 @@ export interface CountdownEventItem {
   kind: "match" | "competition";
   title: string;
   sport?: string | null;
+  sportLabel?: string | null;
   venue?: string | null;
   match_date: string;
   match_time?: string | null;
   status?: string | null;
+  holidayLabel?: string | null;
   targetMs: number;
 }
 
@@ -139,10 +141,13 @@ export function UpcomingCountdownWidget({
         kind: "match",
         title: resolveMatchTitle(m),
         sport: m.sport,
+        sportLabel: getMatchSportLabel(m),
         venue: m.venue,
         match_date: m.match_date,
         match_time: m.match_time?.slice(0, 5) || "15:00",
         status: m.status,
+        holidayLabel:
+          m.details?.stage === "holiday" ? String(m.details?.holiday_name || "Baýramçylyk oýny") : null,
         targetMs: ts,
       });
     }
@@ -158,6 +163,7 @@ export function UpcomingCountdownWidget({
         kind: "competition",
         title: a.title,
         sport: a.sport,
+        sportLabel: a.sport ? SPORT_LABELS[a.sport] ?? a.sport : null,
         venue: a.venue,
         match_date: a.match_date,
         match_time: "15:00",
@@ -313,9 +319,15 @@ export function UpcomingCountdownWidget({
                   <Timer className="size-3.5" />
                   Wagt ýatlatmasy
                 </span>
-                {activeEvent.sport && SPORT_LABELS[activeEvent.sport] && (
+                {activeEvent.sportLabel && (
                   <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-white/10 text-emerald-100 border border-white/15">
-                    {SPORT_LABELS[activeEvent.sport]}
+                    {activeEvent.sportLabel}
+                  </span>
+                )}
+                {activeEvent.holidayLabel && (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[#E5B94E]/20 text-[#FFF6DC] border border-[#E5B94E]/45 inline-flex items-center gap-1">
+                    <PartyPopper className="size-3 text-[#E5B94E]" />
+                    {activeEvent.holidayLabel}
                   </span>
                 )}
                 <motion.span
@@ -504,7 +516,7 @@ export function UpcomingCountdownWidget({
                     </div>
                     <div className="mt-0.5 text-[11px] text-muted-foreground truncate">
                       {ev.kind === "competition" ? "Bildiriş · " : ""}
-                      {ev.sport && SPORT_LABELS[ev.sport] ? `${SPORT_LABELS[ev.sport]} · ` : ""}
+                      {ev.sportLabel ? `${ev.sportLabel} · ` : ""}
                       {ev.match_date} {ev.match_time ?? ""}
                     </div>
                   </div>

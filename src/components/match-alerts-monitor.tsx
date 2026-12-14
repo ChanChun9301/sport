@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { db } from "@/lib/db";
 import { apiFetch } from "@/lib/session-token";
-import { SPORT_LABELS } from "@/lib/sports";
+import { SPORT_LABELS, formatMatchParticipantsTitle, getMatchSportLabel } from "@/lib/sports";
 import {
   getWatchedReminders,
   hasThresholdFired,
@@ -56,20 +56,7 @@ export function MatchAlertsMonitor() {
     m: MatchLite,
     tMap: Record<string, string>,
     iMap: Record<string, string>,
-  ) => {
-    const side = (s: 1 | 2) => {
-      const tid = s === 1 ? m.team1_id : m.team2_id;
-      const pid = s === 1 ? m.player1_id : m.player2_id;
-      const board = s === 1 ? m.details?.player1_name : m.details?.player2_name;
-      if (tid) {
-        const base = tMap[tid] ?? "Komanda";
-        return board ? `${base} (${board})` : base;
-      }
-      if (pid) return iMap[pid] ?? "Oýunçy";
-      return "Garaşylýar";
-    };
-    return `${side(1)} vs ${side(2)}`;
-  };
+  ) => formatMatchParticipantsTitle(m, tMap, iMap);
 
   async function syncData() {
     try {
@@ -100,7 +87,7 @@ export function MatchAlertsMonitor() {
           const prevKnown = seenMatchIdsRef.current.has(m.id);
           const prevStatus = seenMatchStatusRef.current.get(m.id);
           const title = resolveMatchTitle(m, nextTeams, nextInds);
-          const sportName = SPORT_LABELS[m.sport] ?? m.sport;
+          const sportName = getMatchSportLabel(m);
 
           if (!prevKnown && (m.status === "planned" || m.status === "ongoing")) {
             const desc = `${sportName} · ${m.match_date} ${m.match_time?.slice(0, 5) ?? ""}${m.venue ? ` · ${m.venue}` : ""}`;
@@ -187,6 +174,7 @@ export function MatchAlertsMonitor() {
       eventId: string;
       title: string;
       sport?: string | null;
+      sportLabel?: string | null;
       match_date: string;
       match_time: string;
       venue?: string | null;
@@ -202,6 +190,7 @@ export function MatchAlertsMonitor() {
         eventId: `m:${m.id}`,
         title: resolveMatchTitle(m, teamMap, indMap),
         sport: m.sport,
+        sportLabel: getMatchSportLabel(m),
         match_date: m.match_date,
         match_time: m.match_time?.slice(0, 5) || "15:00",
         venue: m.venue,
@@ -218,6 +207,7 @@ export function MatchAlertsMonitor() {
         eventId: `a:${a.id}`,
         title: a.title,
         sport: a.sport,
+        sportLabel: a.sport ? SPORT_LABELS[a.sport] ?? a.sport : null,
         match_date: a.match_date,
         match_time: "15:00",
         venue: a.venue,
@@ -238,7 +228,7 @@ export function MatchAlertsMonitor() {
         const prevDiff = prevRemainingRef.current.get(ev.eventId);
         prevRemainingRef.current.set(ev.eventId, diff);
 
-        const sportName = ev.sport && SPORT_LABELS[ev.sport] ? SPORT_LABELS[ev.sport] : "Sport";
+        const sportName = ev.sportLabel || (ev.sport && SPORT_LABELS[ev.sport]) || "Sport";
         const metaDesc = `${sportName} · ${ev.match_date} ${ev.match_time}${ev.venue ? ` · ${ev.venue}` : ""}`;
         const isWatched = reminders.includes(ev.eventId);
 

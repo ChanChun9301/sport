@@ -14,6 +14,8 @@ export interface AuthedUser {
   avatar_url: string | null;
   phone: string | null;
   faculty: string | null;
+  department: string | null;
+  team_name: string | null;
   bio: string | null;
   favorite_sport: string | null;
   created_at: string;
@@ -91,6 +93,8 @@ function makeGuestUser(): AuthedUser {
     avatar_url: null,
     phone: null,
     faculty: "Myhman tertibi (diňe görmek)",
+    department: null,
+    team_name: null,
     bio: null,
     favorite_sport: null,
     created_at: new Date().toISOString(),
@@ -102,7 +106,7 @@ function loadUser(userId: string): AuthedUser | null {
   const row = db
     .prepare(
       `SELECT a.id, a.username, COALESCE(p.full_name, a.username) AS full_name,
-              p.avatar_url, p.phone, p.faculty, p.bio, p.favorite_sport, a.created_at
+              p.avatar_url, p.phone, p.faculty, p.department, p.team_name, p.bio, p.favorite_sport, a.created_at
        FROM auth_users a
        LEFT JOIN profiles p ON p.id = a.id
        WHERE a.id = ?`,
@@ -142,6 +146,8 @@ export function createUserWithRole(input: {
   password_hash: string;
   role: "admin" | "coach" | "player" | "auto";
   faculty?: string | null;
+  department?: string | null;
+  team_name?: string | null;
 }): { id: string; role: "admin" | "coach" | "player" } {
   const id = crypto.randomUUID();
   const tx = db.transaction(() => {
@@ -155,11 +161,15 @@ export function createUserWithRole(input: {
       input.username,
       input.password_hash,
     );
-    db.prepare("INSERT INTO profiles (id, full_name, username, faculty) VALUES (?, ?, ?, ?)").run(
+    db.prepare(
+      "INSERT INTO profiles (id, full_name, username, faculty, department, team_name) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(
       id,
       input.full_name,
       input.username,
       input.faculty ?? null,
+      input.department ?? null,
+      input.team_name ?? null,
     );
     db.prepare("INSERT INTO user_roles (user_id, role) VALUES (?, ?)").run(id, role);
     return role;
@@ -205,6 +215,8 @@ authRouter.get("/me", (_req, res) => {
       avatar_url: u.avatar_url ?? null,
       phone: u.phone ?? null,
       faculty: u.faculty ?? null,
+      department: u.department ?? null,
+      team_name: u.team_name ?? null,
       bio: u.bio ?? null,
       favorite_sport: u.favorite_sport ?? null,
       created_at: u.created_at,
@@ -260,6 +272,8 @@ authRouter.put("/profile", requireAuth, (req, res) => {
       avatar_url: z.string().trim().max(500).nullable().optional(),
       phone: z.string().trim().max(40).nullable().optional(),
       faculty: z.string().trim().max(120).nullable().optional(),
+      department: z.string().trim().max(120).nullable().optional(),
+      team_name: z.string().trim().max(120).nullable().optional(),
       bio: z.string().trim().max(600).nullable().optional(),
       favorite_sport: z.string().trim().max(50).nullable().optional(),
     })
@@ -268,13 +282,15 @@ authRouter.put("/profile", requireAuth, (req, res) => {
   const d = parsed.data;
   db.prepare(
     `UPDATE profiles
-     SET full_name = ?, avatar_url = ?, phone = ?, faculty = ?, bio = ?, favorite_sport = ?
+     SET full_name = ?, avatar_url = ?, phone = ?, faculty = ?, department = ?, team_name = ?, bio = ?, favorite_sport = ?
      WHERE id = ?`,
   ).run(
     d.full_name,
     d.avatar_url || null,
     d.phone || null,
     d.faculty || null,
+    d.department || null,
+    d.team_name || null,
     d.bio || null,
     d.favorite_sport || null,
     u.id,

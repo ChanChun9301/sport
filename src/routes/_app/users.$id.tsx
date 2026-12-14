@@ -89,13 +89,15 @@ function UserProfile() {
           )}
         </CardHeader>
 
-        {(profile.faculty || profile.phone || profile.favorite_sport || profile.bio) && (
+        {(profile.faculty || profile.team_name || profile.department || profile.phone || profile.favorite_sport || profile.bio) && (
           <CardContent className="pt-0 space-y-3 border-t border-border/60 mt-2 pt-4">
             <div className="flex flex-wrap gap-6 text-sm">
-              {profile.faculty && (
+              {(profile.faculty || profile.team_name || profile.department) && (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <GraduationCap className="size-4 text-primary" />
-                  <span>{profile.faculty}</span>
+                  <span>
+                    {[profile.faculty, profile.team_name, profile.department].filter(Boolean).join(" · ")}
+                  </span>
                 </div>
               )}
               {profile.phone && (

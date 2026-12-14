@@ -63,6 +63,8 @@ function ensureColumn(table: string, column: string, definition: string) {
 ensureColumn("profiles", "avatar_url", "TEXT");
 ensureColumn("profiles", "phone", "TEXT");
 ensureColumn("profiles", "faculty", "TEXT");
+ensureColumn("profiles", "department", "TEXT");
+ensureColumn("profiles", "team_name", "TEXT");
 ensureColumn("profiles", "bio", "TEXT");
 ensureColumn("profiles", "favorite_sport", "TEXT");
 ensureColumn("media_assets", "title", "TEXT");
@@ -134,6 +136,69 @@ if (teamsMeta?.sql && teamsMeta.sql.includes("CHECK (sport IN ('voleybol','mini_
       /* ignore */
     }
     console.error("Teams migration warning:", e);
+  } finally {
+    rawDb.exec("PRAGMA foreign_keys = ON;");
+  }
+}
+
+// Upgrade legacy matches CHECK constraint so holiday competitions can use custom sports (Estafeta, Ylgaw, etc.)
+const matchesMeta = db
+  .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'matches'")
+  .get() as { sql?: string } | undefined;
+
+if (matchesMeta?.sql && matchesMeta.sql.includes("CHECK (sport IN ('voleybol','mini_futbol','shashka','kusht','stol_tennis'))")) {
+  rawDb.exec("PRAGMA foreign_keys = OFF;");
+  try {
+    rawDb.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE matches_new (
+        id               TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        sport            TEXT NOT NULL,
+        season           TEXT NOT NULL DEFAULT '2025/2026',
+        round_number     INTEGER NOT NULL DEFAULT 1,
+        team1_id         TEXT REFERENCES teams(id) ON DELETE CASCADE,
+        team2_id         TEXT REFERENCES teams(id) ON DELETE CASCADE,
+        player1_id       TEXT REFERENCES individual_registrations(id) ON DELETE CASCADE,
+        player2_id       TEXT REFERENCES individual_registrations(id) ON DELETE CASCADE,
+        match_date       TEXT NOT NULL,
+        match_time       TEXT NOT NULL,
+        duration_minutes INTEGER NOT NULL DEFAULT 60,
+        venue            TEXT NOT NULL,
+        referee          TEXT,
+        status           TEXT NOT NULL DEFAULT 'planned',
+        score1           INTEGER,
+        score2           INTEGER,
+        notes            TEXT,
+        details          TEXT NOT NULL DEFAULT '{}',
+        created_by       TEXT NOT NULL,
+        created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      INSERT INTO matches_new (
+        id, sport, season, round_number, team1_id, team2_id, player1_id, player2_id,
+        match_date, match_time, duration_minutes, venue, referee, status, score1, score2,
+        notes, details, created_by, created_at, updated_at
+      )
+      SELECT
+        id, sport, COALESCE(season, '2025/2026'), round_number, team1_id, team2_id, player1_id, player2_id,
+        match_date, match_time, duration_minutes, venue, referee, status, score1, score2,
+        notes, COALESCE(details, '{}'), created_by, created_at, updated_at
+      FROM matches;
+      DROP TABLE matches;
+      ALTER TABLE matches_new RENAME TO matches;
+      CREATE INDEX IF NOT EXISTS idx_matches_sport_date ON matches (sport, match_date, match_time);
+      CREATE INDEX IF NOT EXISTS idx_matches_season ON matches (season);
+      CREATE TRIGGER IF NOT EXISTS matches_updated_at AFTER UPDATE ON matches
+      BEGIN UPDATE matches SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = NEW.id; END;
+      COMMIT;
+    `);
+  } catch (e) {
+    try {
+      rawDb.exec("ROLLBACK;");
+    } catch {
+      /* ignore */
+    }
+    console.error("Matches migration warning:", e);
   } finally {
     rawDb.exec("PRAGMA foreign_keys = ON;");
   }

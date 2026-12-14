@@ -26,7 +26,9 @@ import UsersPage from "@/routes/_app/users";
 import UserProfile from "@/routes/_app/users.$id";
 import ProfilePage from "@/routes/_app/profile";
 import SettingsPage from "@/routes/_app/settings";
+import SeasonsPage from "@/routes/_app/seasons";
 import MediaPage from "@/routes/_app/media";
+import HolidaysPage from "@/routes/_app/holidays";
 import DatabasePage from "@/routes/_app/database";
 
 const createInitialQueryClient = () =>
@@ -73,8 +75,10 @@ export default function App() {
                     <Route path="/profile" element={<ProfilePage />} />
                     <Route path="/users" element={<UsersPage />} />
                     <Route path="/users/:id" element={<UserProfile />} />
+                    <Route path="/seasons" element={<SeasonsPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
                     <Route path="/media" element={<MediaPage />} />
+                    <Route path="/holidays" element={<HolidaysPage />} />
                     <Route path="/database" element={<DatabasePage />} />
                   </Route>
 

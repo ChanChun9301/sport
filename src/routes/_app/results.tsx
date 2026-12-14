@@ -2,15 +2,30 @@ import { useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/db";
 import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
-import { DEFAULT_SEASONS, SPORT_LABELS } from "@/lib/sports";
-import type { SportKind } from "@/lib/schedule-generator";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { useSeasons } from "@/lib/use-seasons";
 import {
+  DEFAULT_SEASONS,
+  SCORE_UNIT_LABELS,
+  SPORT_LABELS,
+  formatMatchParticipantsFullList,
+  formatMatchParticipantsTitle,
+  formatMatchScoreSummary,
+  getMatchParticipants,
+  getMatchSportLabel,
+  type HolidayParticipant,
+} from "@/lib/sports";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { SortableHead, sortRows, toggleSort, type SortState } from "@/components/ui/sortable-head";
+import {
+  buildScorersFromPlayerStats,
+  initPlayerStatsFromDetails,
   MatchLineupEditor,
   MatchMvpPicker,
+  MatchPlayerStatsEditor,
   type ClubPlayerLite,
   type MatchLineups,
   type MatchMvpValue,
+  type PlayerMatchStatEntry,
 } from "@/components/match-extras-editor";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -41,11 +56,11 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { Trophy, Pencil, Trash2 } from "lucide-react";
+import { Trophy, Pencil, Trash2, PartyPopper } from "lucide-react";
 
 type Match = {
   id: string;
-  sport: SportKind;
+  sport: string;
   season?: string;
   round_number: number;
   match_date: string;
@@ -68,9 +83,12 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: "Ýatyrylan",
 };
 
+type ResultSortKey = "season" | "date" | "sport" | "round" | "teams" | "score" | "status";
+
 function ResultsPage() {
   const { role } = useAuth();
   const canEdit = role === "admin" || role === "coach";
+  const { seasonNames, currentSeason } = useSeasons();
 
   const [matches, setMatches] = useState<Match[]>([]);
   const [teams, setTeams] = useState<Record<string, string>>({});
@@ -79,7 +97,7 @@ function ResultsPage() {
   const [sportFilter, setSportFilter] = useState<string>("all");
   const [seasonFilter, setSeasonFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [sortBy, setSortBy] = useState<"date_desc" | "date_asc" | "name_asc" | "name_desc" | "round_asc">("date_desc");
+  const [sort, setSort] = useState<SortState<ResultSortKey>>({ key: "date", dir: "desc" });
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<Match | null>(null);
   const [loading, setLoading] = useState(true);
@@ -108,50 +126,59 @@ function ResultsPage() {
   }, []);
 
   const seasons = useMemo(() => {
-    const set = new Set<string>(DEFAULT_SEASONS);
+    const set = new Set<string>(seasonNames);
     matches.forEach((m) => m.season && set.add(m.season));
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [matches]);
+  }, [seasonNames, matches]);
 
   const nameFor = (m: Match, side: 1 | 2) => {
     const tid = side === 1 ? m.team1_id : m.team2_id;
     const pid = side === 1 ? m.player1_id : m.player2_id;
     const board = side === 1 ? m.details?.player1_name : m.details?.player2_name;
+    const custom = side === 1 ? m.details?.custom_team1_name : m.details?.custom_team2_name;
     if (tid) {
       const base = teams[tid] ?? "—";
       return board ? `${base} (${board})` : base;
     }
     if (pid) return players[pid] ?? "—";
+    if (custom) return String(custom);
     return "—";
   };
 
   const filtered = useMemo(() => {
     const list = matches.filter((m) => {
       if (sportFilter !== "all" && m.sport !== sportFilter) return false;
-      if (seasonFilter !== "all" && (m.season ?? DEFAULT_SEASONS[0]) !== seasonFilter) return false;
+      if (seasonFilter !== "all" && (m.season ?? currentSeason ?? DEFAULT_SEASONS[0]) !== seasonFilter) return false;
       if (statusFilter !== "all" && m.status !== statusFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
-        const n1 = nameFor(m, 1).toLowerCase();
-        const n2 = nameFor(m, 2).toLowerCase();
-        if (!n1.includes(q) && !n2.includes(q)) return false;
+        const partList = formatMatchParticipantsFullList(m, teams, players).toLowerCase();
+        const hol = String(m.details?.holiday_name ?? "").toLowerCase();
+        const sp = getMatchSportLabel(m).toLowerCase();
+        if (!partList.includes(q) && !hol.includes(q) && !sp.includes(q)) return false;
       }
       return true;
     });
-    if (sortBy === "date_desc") return list;
-    return [...list].sort((a, b) => {
-      if (sortBy === "date_asc") return a.match_date.localeCompare(b.match_date);
-      if (sortBy === "round_asc") return a.round_number - b.round_number;
-      if (sortBy === "name_asc") {
-        return nameFor(a, 1).localeCompare(nameFor(b, 1), "tk", { sensitivity: "base" });
+    return sortRows(list, sort, (m, key) => {
+      switch (key) {
+        case "season":
+          return m.season ?? currentSeason ?? DEFAULT_SEASONS[0];
+        case "date":
+          return `${m.match_date} ${m.match_time ?? ""}`;
+        case "sport":
+          return getMatchSportLabel(m);
+        case "round":
+          return m.round_number;
+        case "teams":
+          return formatMatchParticipantsTitle(m, teams, players);
+        case "score":
+          return m.status === "completed" ? (m.score1 ?? 0) + (m.score2 ?? 0) : -1;
+        case "status":
+          return STATUS_LABEL[m.status] ?? m.status;
       }
-      if (sortBy === "name_desc") {
-        return nameFor(b, 1).localeCompare(nameFor(a, 1), "tk", { sensitivity: "base" });
-      }
-      return 0;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matches, sportFilter, seasonFilter, statusFilter, search, teams, players, sortBy]);
+  }, [matches, sportFilter, seasonFilter, statusFilter, search, teams, players, sort, currentSeason]);
 
   const allSelected = filtered.length > 0 && filtered.every((m) => selectedIds.includes(m.id));
 
@@ -201,12 +228,13 @@ function ResultsPage() {
         <div className="space-y-1">
           <Label className="text-xs">Sport</Label>
           <Select value={sportFilter} onValueChange={setSportFilter}>
-            <SelectTrigger className="w-[165px]"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-[185px]"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Hemmesi</SelectItem>
               {Object.entries(SPORT_LABELS).map(([k, v]) => (
                 <SelectItem key={k} value={k}>{v}</SelectItem>
               ))}
+              <SelectItem value="custom">Ýörite sportlar (Baýramçylyk)</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -227,21 +255,8 @@ function ResultsPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Komanda ýa-da oýunçy boýunça..."
+            placeholder="Komanda, oýunçy ýa baýramçylyk..."
           />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-xs">Tertiple</Label>
-          <Select value={sortBy} onValueChange={(v) => setSortBy(v as any)}>
-            <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="date_desc">Täze seneler öňde</SelectItem>
-              <SelectItem value="date_asc">Köne seneler öňde</SelectItem>
-              <SelectItem value="name_asc">A–Z (Komandalar)</SelectItem>
-              <SelectItem value="name_desc">Z–A (Komandalar)</SelectItem>
-              <SelectItem value="round_asc">Tur boýunça</SelectItem>
-            </SelectContent>
-          </Select>
         </div>
         <div className="ml-auto text-sm text-muted-foreground">
           Jemi: <span className="font-semibold tabular-nums">{filtered.length}</span> oýun
@@ -284,13 +299,13 @@ function ResultsPage() {
                   />
                 </TableHead>
               )}
-              <TableHead>Möwsüm</TableHead>
-              <TableHead>Sene</TableHead>
-              <TableHead>Sport</TableHead>
-              <TableHead>Tur</TableHead>
-              <TableHead>Oýun</TableHead>
-              <TableHead className="text-center">Hasap</TableHead>
-              <TableHead>Status</TableHead>
+              <SortableHead label="Möwsüm" sortKey="season" sort={sort} onSort={(k) => setSort((p) => toggleSort(p, k, "desc"))} />
+              <SortableHead label="Sene" sortKey="date" sort={sort} onSort={(k) => setSort((p) => toggleSort(p, k, "desc"))} />
+              <SortableHead label="Sport" sortKey="sport" sort={sort} onSort={(k) => setSort((p) => toggleSort(p, k))} />
+              <SortableHead label="Tur" sortKey="round" sort={sort} onSort={(k) => setSort((p) => toggleSort(p, k))} align="center" />
+              <SortableHead label="Oýun" sortKey="teams" sort={sort} onSort={(k) => setSort((p) => toggleSort(p, k))} />
+              <SortableHead label="Hasap" sortKey="score" sort={sort} onSort={(k) => setSort((p) => toggleSort(p, k, "desc"))} align="center" />
+              <SortableHead label="Status" sortKey="status" sort={sort} onSort={(k) => setSort((p) => toggleSort(p, k))} />
               {canEdit && <TableHead className="text-right">Hereketler</TableHead>}
             </TableRow>
           </TableHeader>
@@ -320,12 +335,23 @@ function ResultsPage() {
                 <TableCell className="font-mono text-xs whitespace-nowrap">
                   {m.match_date}<br /><span className="text-muted-foreground">{m.match_time?.slice(0, 5)}</span>
                 </TableCell>
-                <TableCell><Badge variant="secondary">{SPORT_LABELS[m.sport]}</Badge></TableCell>
+                <TableCell><Badge variant="secondary">{getMatchSportLabel(m)}</Badge></TableCell>
                 <TableCell className="text-center">{m.round_number}</TableCell>
                 <TableCell className="font-medium">
-                  <div>
-                    {nameFor(m, 1)} <span className="text-muted-foreground">vs</span> {nameFor(m, 2)}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>{formatMatchParticipantsTitle(m, teams, players)}</span>
+                    {m.details?.stage === "holiday" && (
+                      <Badge className="bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30 gap-1 text-[10px]">
+                        <PartyPopper className="size-3" />
+                        {m.details?.holiday_name || "Baýramçylyk"}
+                      </Badge>
+                    )}
                   </div>
+                  {getMatchParticipants(m).length > 2 && (
+                    <div className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2 max-w-[360px]">
+                      {formatMatchParticipantsFullList(m, teams, players)}
+                    </div>
+                  )}
                   {(m.details?.mvp_player_name ||
                     m.details?.lineups?.team1?.length > 0 ||
                     m.details?.lineups?.team2?.length > 0) && (
@@ -351,9 +377,7 @@ function ResultsPage() {
                   )}
                 </TableCell>
                 <TableCell className="text-center font-bold tabular-nums">
-                  {m.status === "completed"
-                    ? `${m.score1 ?? 0} : ${m.score2 ?? 0}`
-                    : "—"}
+                  {formatMatchScoreSummary(m)}
                 </TableCell>
                 <TableCell>
                   <Badge variant={m.status === "completed" ? "default" : "outline"}>
@@ -381,6 +405,7 @@ function ResultsPage() {
       {editing && (
         <ResultDialog
           match={editing}
+          matchTitle={formatMatchParticipantsTitle(editing, teams, players)}
           name1={nameFor(editing, 1)}
           name2={nameFor(editing, 2)}
           team1Name={editing.team1_id ? (teams[editing.team1_id] ?? nameFor(editing, 1)) : nameFor(editing, 1)}
@@ -408,6 +433,7 @@ function ResultsPage() {
 
 function ResultDialog({
   match,
+  matchTitle,
   name1,
   name2,
   team1Name,
@@ -417,6 +443,7 @@ function ResultDialog({
   onSaved,
 }: {
   match: Match;
+  matchTitle: string;
   name1: string;
   name2: string;
   team1Name: string;
@@ -425,6 +452,18 @@ function ResultDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const participants = useMemo(() => getMatchParticipants(match), [match]);
+  const mvpExtraCandidates = useMemo(
+    () =>
+      participants.map((p) => ({
+        id: p.ref_id ?? p.id,
+        name: p.name,
+        subtitle: p.team_name ?? (p.kind === "team" ? "Komanda" : "Erkin oýunçy"),
+        team_id: p.team_id ?? (p.kind === "team" ? p.ref_id ?? null : null),
+      })),
+    [participants],
+  );
+
   const [mvp, setMvp] = useState<MatchMvpValue>({
     mvp_player_id: match.details?.mvp_player_id ?? null,
     mvp_player_name: match.details?.mvp_player_name ?? "",
@@ -437,6 +476,21 @@ function ResultDialog({
     team2: Array.isArray(match.details?.lineups?.team2) ? match.details.lineups.team2 : [],
   });
 
+  const [playerStats, setPlayerStats] = useState<PlayerMatchStatEntry[]>(() =>
+    initPlayerStatsFromDetails(match.details),
+  );
+
+  const cleanPlayerStats = playerStats
+    .filter((s) => s.name.trim())
+    .map((s) => ({
+      ...s,
+      name: s.name.trim(),
+      goals: Math.max(0, Number(s.goals) || 0),
+      assists: Math.max(0, Number(s.assists) || 0),
+      yellow_cards: Math.max(0, Number(s.yellow_cards) || 0),
+      red_cards: Math.max(0, Number(s.red_cards) || 0),
+    }));
+
   const extraDetails = {
     mvp_player_id: mvp.mvp_player_id || null,
     mvp_player_name: mvp.mvp_player_name.trim() || null,
@@ -446,21 +500,25 @@ function ResultDialog({
         ? team1Name
         : mvp.mvp_team_id === match.team2_id
           ? team2Name
-          : null,
+          : participants.find((p) => p.team_id === mvp.mvp_team_id || p.ref_id === mvp.mvp_team_id)?.team_name ?? null,
     mvp_note: mvp.mvp_note?.trim() || null,
     lineups: {
       team1: lineups.team1.filter((s) => s.player_name.trim()),
       team2: lineups.team2.filter((s) => s.player_name.trim()),
     },
+    player_stats: cleanPlayerStats,
+    scorers: buildScorersFromPlayerStats(cleanPlayerStats),
   };
+
+  const hasTeamSides = Boolean(match.team1_id || match.team2_id);
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Netije, Iň gowy oýunçy we Pozisiýalar — {SPORT_LABELS[match.sport]}</DialogTitle>
+          <DialogTitle>Netije, Iň gowy oýunçy we Pozisiýalar — {getMatchSportLabel(match)}</DialogTitle>
           <DialogDescription>
-            <span className="font-semibold">{name1}</span> vs <span className="font-semibold">{name2}</span>
+            <span className="font-semibold">{matchTitle}</span>
             {" · "}Tur {match.round_number} · {match.match_date}
           </DialogDescription>
         </DialogHeader>
@@ -473,20 +531,36 @@ function ResultDialog({
             team1Name={team1Name}
             team2Name={team2Name}
             clubPlayers={clubPlayers}
+            extraCandidates={mvpExtraCandidates}
             value={mvp}
             onChange={setMvp}
           />
 
-          <MatchLineupEditor
-            sport={match.sport}
-            team1Id={match.team1_id}
-            team2Id={match.team2_id}
-            team1Name={team1Name}
-            team2Name={team2Name}
-            clubPlayers={clubPlayers}
-            value={lineups}
-            onChange={setLineups}
-          />
+          {hasTeamSides && (
+            <MatchLineupEditor
+              sport={match.sport}
+              team1Id={match.team1_id}
+              team2Id={match.team2_id}
+              team1Name={team1Name}
+              team2Name={team2Name}
+              clubPlayers={clubPlayers}
+              value={lineups}
+              onChange={setLineups}
+            />
+          )}
+
+          {hasTeamSides && (
+            <MatchPlayerStatsEditor
+              sport={match.sport}
+              team1Id={match.team1_id}
+              team2Id={match.team2_id}
+              team1Name={team1Name}
+              team2Name={team2Name}
+              clubPlayers={clubPlayers}
+              value={playerStats}
+              onChange={setPlayerStats}
+            />
+          )}
 
           {match.sport === "voleybol" && (
             <VolleyballForm match={match} name1={name1} name2={name2} extraDetails={extraDetails} onSaved={onSaved} />
@@ -499,6 +573,9 @@ function ResultDialog({
           )}
           {(match.sport === "kusht" || match.sport === "shashka") && (
             <ChessLikeForm match={match} name1={name1} name2={name2} extraDetails={extraDetails} onSaved={onSaved} />
+          )}
+          {!["voleybol", "mini_futbol", "stol_tennis", "kusht", "shashka"].includes(match.sport) && (
+            <CustomSportResultForm match={match} name1={name1} name2={name2} extraDetails={extraDetails} onSaved={onSaved} />
           )}
         </div>
       </DialogContent>
@@ -772,6 +849,245 @@ function ChessLikeForm({ match, name1, name2, extraDetails, onSaved }: any) {
         <Btn v="p2" label={`${name2} ýeňdi`} />
       </div>
       <DialogFooter><Button onClick={submit} disabled={!result}>Sakla</Button></DialogFooter>
+    </div>
+  );
+}
+
+function CustomSportResultForm({ match, name1, name2, extraDetails, onSaved }: any) {
+  const initialParticipants = useMemo(() => getMatchParticipants(match), [match]);
+  const isMulti = initialParticipants.length > 0;
+
+  const [scoreUnit, setScoreUnit] = useState<string>(String(match.details?.score_unit ?? "utuk"));
+  const [rows, setRows] = useState<HolidayParticipant[]>(() =>
+    initialParticipants.map((p, idx) => ({
+      ...p,
+      rank: p.rank ?? idx + 1,
+    })),
+  );
+
+  // Legacy 2-side state
+  const [s1, setS1] = useState(String(match.score1 ?? ""));
+  const [s2, setS2] = useState(String(match.score2 ?? ""));
+  const [winnerChoice, setWinnerChoice] = useState<"auto" | "t1" | "draw" | "t2">(
+    match.details?.winner_side === "t1" || match.details?.winner_side === "t2" || match.details?.winner_side === "draw"
+      ? match.details.winner_side
+      : "auto",
+  );
+
+  const autoRankRows = (direction: "desc" | "asc") => {
+    const scored = [...rows].sort((a, b) => {
+      const sa = a.score ?? (direction === "asc" ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY);
+      const sb = b.score ?? (direction === "asc" ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY);
+      return direction === "asc" ? sa - sb : sb - sa;
+    });
+    setRows(scored.map((r, idx) => ({ ...r, rank: idx + 1 })));
+  };
+
+  const submitMulti = async () => {
+    const hasAnyValue = rows.some((r) => r.score != null || r.rank != null);
+    if (!hasAnyValue) {
+      toast.error("Gatnaşyjylaryň netijesini ýa-da orunlaryny giriziň");
+      return;
+    }
+
+    const ordered = [...rows]
+      .map((r, idx) => ({
+        ...r,
+        rank: r.rank ?? idx + 1,
+      }))
+      .sort((a, b) => (a.rank ?? 9999) - (b.rank ?? 9999));
+
+    const winnerRow = ordered.find((r) => r.rank === 1) ?? ordered[0];
+    const secondRow = ordered[1];
+    let winnerSide: "t1" | "t2" | "draw" | undefined = undefined;
+    if (ordered.length === 2 && ordered[0]?.score != null && ordered[1]?.score != null) {
+      const p0OrigIdx = initialParticipants.findIndex((p) => p.id === ordered[0].id);
+      if (ordered[0].score === ordered[1].score) winnerSide = "draw";
+      else if (p0OrigIdx === 0) winnerSide = "t1";
+      else if (p0OrigIdx === 1) winnerSide = "t2";
+    }
+
+    const ok = await saveMatch(match.id, {
+      score1: winnerRow?.score ?? null,
+      score2: secondRow?.score ?? null,
+      status: "completed",
+      details: {
+        ...(match.details ?? {}),
+        ...extraDetails,
+        score_unit: scoreUnit.trim() || "utuk",
+        participants: ordered,
+        winner_name: winnerRow?.name ?? null,
+        ...(winnerSide ? { winner_side: winnerSide } : {}),
+      },
+    });
+    if (ok) onSaved();
+  };
+
+  const submitLegacy = async () => {
+    const n1 = Number(s1);
+    const n2 = Number(s2);
+    if (s1.trim() === "" || s2.trim() === "" || Number.isNaN(n1) || Number.isNaN(n2)) {
+      toast.error("Iki tarap üçin hem netije / bal giriziň");
+      return;
+    }
+    const resolvedWinnerSide: "t1" | "t2" | "draw" =
+      winnerChoice !== "auto" ? winnerChoice : n1 > n2 ? "t1" : n2 > n1 ? "t2" : "draw";
+
+    const ok = await saveMatch(match.id, {
+      score1: n1,
+      score2: n2,
+      status: "completed",
+      details: {
+        ...(match.details ?? {}),
+        ...extraDetails,
+        score_unit: scoreUnit.trim() || "utuk",
+        winner_side: resolvedWinnerSide,
+      },
+    });
+    if (ok) onSaved();
+  };
+
+  if (isMulti) {
+    return (
+      <div className="space-y-4">
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5 text-xs text-muted-foreground flex flex-wrap items-center justify-between gap-2">
+          <div>
+            Ýörite baýramçylyk sport görnüşi: <strong className="text-foreground">{getMatchSportLabel(match)}</strong> ·{" "}
+            <strong className="text-foreground">{rows.length}</strong> gatnaşyjy
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => autoRankRows("desc")}>
+              Uly san ýeňýär
+            </Button>
+            <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => autoRankRows("asc")}>
+              Az wagt ýeňýär
+            </Button>
+          </div>
+        </div>
+
+        <div className="w-full sm:w-56">
+          <Field label="Ölçeg birligi">
+            <Select value={scoreUnit} onValueChange={setScoreUnit}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {Object.entries(SCORE_UNIT_LABELS).map(([k, v]) => (
+                  <SelectItem key={k} value={k}>
+                    {v}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        </div>
+
+        <div className="rounded-xl border bg-muted/20 p-3 space-y-2">
+          <div className="hidden sm:grid grid-cols-[64px_1fr_110px_1fr] gap-2 text-[11px] font-medium text-muted-foreground px-1">
+            <span>Orun</span>
+            <span>Gatnaşyjy</span>
+            <span className="text-center">Netije ({scoreUnit})</span>
+            <span>Bellik</span>
+          </div>
+          {rows.map((row, idx) => (
+            <div
+              key={row.id}
+              className="grid grid-cols-1 sm:grid-cols-[64px_1fr_110px_1fr] gap-2 items-center rounded-lg border bg-background p-2"
+            >
+              <Input
+                type="number"
+                min={1}
+                aria-label="Orun"
+                className="h-8 text-xs text-center font-mono font-bold"
+                value={row.rank ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRows((prev) =>
+                    prev.map((r, i) => (i === idx ? { ...r, rank: val === "" ? null : Number(val) } : r)),
+                  );
+                }}
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate">{row.name}</div>
+                {row.team_name && row.team_name !== row.name && (
+                  <div className="text-[11px] text-muted-foreground truncate">{row.team_name}</div>
+                )}
+              </div>
+              <Input
+                type="number"
+                step="any"
+                min={0}
+                aria-label="Netije"
+                className="h-8 text-xs text-center tabular-nums"
+                placeholder={scoreUnit}
+                value={row.score ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRows((prev) =>
+                    prev.map((r, i) => (i === idx ? { ...r, score: val === "" ? null : Number(val) } : r)),
+                  );
+                }}
+              />
+              <Input
+                className="h-8 text-xs"
+                placeholder="Bellik (islege görä)"
+                value={row.note ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, note: val } : r)));
+                }}
+              />
+            </div>
+          ))}
+        </div>
+
+        <DialogFooter><Button onClick={submitMulti}>Sakla</Button></DialogFooter>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2 text-xs text-muted-foreground">
+        Ýörite baýramçylyk sport görnüşi: <strong className="text-foreground">{getMatchSportLabel(match)}</strong>.
+        Eger wagt boýunça ýaryş bolsa (meselem: Estafeta / Ylgaw — az sekunt ýeňýär), ýeňijini aşakdan el bilen saýlap bilersiňiz.
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <SideBox title={name1}>
+          <Field label={`Netije (${scoreUnit || "utuk"})`}>
+            <Input type="number" step="any" min={0} value={s1} onChange={(e) => setS1(e.target.value)} />
+          </Field>
+        </SideBox>
+        <SideBox title={name2}>
+          <Field label={`Netije (${scoreUnit || "utuk"})`}>
+            <Input type="number" step="any" min={0} value={s2} onChange={(e) => setS2(e.target.value)} />
+          </Field>
+        </SideBox>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <Field label="Ölçeg birligi">
+          <Select value={scoreUnit} onValueChange={setScoreUnit}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {Object.entries(SCORE_UNIT_LABELS).map(([k, v]) => (
+                <SelectItem key={k} value={k}>
+                  {v}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field label="Ýeňiji tarap">
+          <Select value={winnerChoice} onValueChange={(v) => setWinnerChoice(v as any)}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">Awtomatiki (uly san ýeňýär)</SelectItem>
+              <SelectItem value="t1">{name1} ýeňdi</SelectItem>
+              <SelectItem value="draw">Deňlik</SelectItem>
+              <SelectItem value="t2">{name2} ýeňdi</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+      </div>
+      <DialogFooter><Button onClick={submitLegacy}>Sakla</Button></DialogFooter>
     </div>
   );
 }

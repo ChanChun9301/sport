@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS profiles (
   avatar_url     TEXT,
   phone          TEXT,
   faculty        TEXT,
+  department     TEXT,
+  team_name      TEXT,
   bio            TEXT,
   favorite_sport TEXT,
   created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -81,7 +83,7 @@ CREATE INDEX IF NOT EXISTS idx_individual_sport ON individual_registrations (spo
 
 CREATE TABLE IF NOT EXISTS matches (
   id               TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
-  sport            TEXT NOT NULL CHECK (sport IN ('voleybol','mini_futbol','shashka','kusht','stol_tennis')),
+  sport            TEXT NOT NULL,
   season           TEXT NOT NULL DEFAULT '2025/2026',
   round_number     INTEGER NOT NULL DEFAULT 1,
   team1_id         TEXT REFERENCES teams(id) ON DELETE CASCADE,
@@ -194,6 +196,33 @@ CREATE TABLE IF NOT EXISTS season_awards (
 );
 CREATE INDEX IF NOT EXISTS idx_season_awards_season ON season_awards (season, sport);
 
+CREATE TABLE IF NOT EXISTS seasons (
+  id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  name        TEXT NOT NULL UNIQUE,
+  start_date  TEXT,
+  end_date    TEXT,
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','completed')),
+  is_current  INTEGER NOT NULL DEFAULT 0,
+  notes       TEXT,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_seasons_name ON seasons (name);
+
+CREATE TABLE IF NOT EXISTS holidays (
+  id                TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  name              TEXT NOT NULL UNIQUE,
+  holiday_date      TEXT,
+  default_sport     TEXT NOT NULL DEFAULT 'voleybol',
+  custom_sport_name TEXT,
+  description       TEXT,
+  active            INTEGER NOT NULL DEFAULT 1,
+  created_by        TEXT,
+  created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_holidays_name ON holidays (name);
+
 CREATE TRIGGER IF NOT EXISTS teams_updated_at AFTER UPDATE ON teams
 BEGIN UPDATE teams SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = NEW.id; END;
 
@@ -211,6 +240,12 @@ BEGIN UPDATE announcements SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
 
 CREATE TRIGGER IF NOT EXISTS suggestions_updated_at AFTER UPDATE ON suggestions
 BEGIN UPDATE suggestions SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = NEW.id; END;
+
+CREATE TRIGGER IF NOT EXISTS seasons_updated_at AFTER UPDATE ON seasons
+BEGIN UPDATE seasons SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = NEW.id; END;
+
+CREATE TRIGGER IF NOT EXISTS holidays_updated_at AFTER UPDATE ON holidays
+BEGIN UPDATE holidays SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = NEW.id; END;
 
 INSERT OR IGNORE INTO app_settings (singleton) VALUES (1);
 

@@ -15,6 +15,8 @@ const TABLES = [
   "venues",
   "app_settings",
   "season_awards",
+  "seasons",
+  "holidays",
 ] as const;
 type Table = (typeof TABLES)[number];
 
@@ -23,7 +25,11 @@ const JSON_COLS: Partial<Record<Table, string[]>> = {
   matches: ["details"],
   app_settings: ["sport_modes", "season_statuses"],
 };
-const BOOL_COLS: Partial<Record<Table, string[]>> = { venues: ["active"] };
+const BOOL_COLS: Partial<Record<Table, string[]>> = {
+  venues: ["active"],
+  seasons: ["is_current"],
+  holidays: ["active"],
+};
 const FK_NULLABLE_COLS = new Set([
   "coach_id",
   "player_user_id",
@@ -39,6 +45,7 @@ const OWNER_COL: Partial<Record<Table, string>> = {
   matches: "created_by",
   individual_registrations: "registered_by",
   season_awards: "created_by",
+  holidays: "created_by",
 };
 
 const columns = new Map<Table, Set<string>>();
@@ -97,6 +104,10 @@ function rowScope(t: Table, op: "select" | "update" | "delete", u: AuthedUser): 
       return op === "select" || isAdmin(u) ? "all" : null;
     case "season_awards":
       return op === "select" || isStaff(u) ? "all" : null;
+    case "seasons":
+      return op === "select" || isStaff(u) ? "all" : null;
+    case "holidays":
+      return op === "select" || isAdmin(u) ? "all" : null;
   }
 }
 
@@ -108,6 +119,7 @@ function canInsert(t: Table, u: AuthedUser, row: Record<string, unknown>): boole
     case "teams":
     case "matches":
     case "season_awards":
+    case "seasons":
       return isStaff(u);
     case "team_players":
       return isAdmin(u) || isStaff(u) || ownsTeam(u, row.team_id);
@@ -116,6 +128,7 @@ function canInsert(t: Table, u: AuthedUser, row: Record<string, unknown>): boole
     case "user_roles":
     case "venues":
     case "app_settings":
+    case "holidays":
       return isAdmin(u);
   }
 }
@@ -273,6 +286,10 @@ queryRouter.post("/", (req, res) => {
           const owner = OWNER_COL[t];
           if (owner) row[owner] = user.id;
           const keys = Object.keys(row);
+          if (t === "seasons" && Number(row.is_current) === 1 && typeof row.name === "string") {
+            db.prepare(`UPDATE seasons SET is_current = 0`).run();
+            db.prepare(`UPDATE app_settings SET season = ? WHERE singleton = 1`).run(row.name);
+          }
           db.prepare(
             `INSERT INTO "${t}" (${keys.map((k) => `"${k}"`).join(",")}) VALUES (${keys.map(() => "?").join(",")})`,
           ).run(...keys.map((k) => row[k]));
@@ -281,6 +298,7 @@ queryRouter.post("/", (req, res) => {
       });
       tx();
       emitChange(t);
+      if (t === "seasons") emitChange("app_settings");
       const data = q.returning ? selectByIds(ids).map((r) => outRow(t, r)) : null;
       return res.json({ data, error: null });
     }
@@ -303,11 +321,46 @@ queryRouter.post("/", (req, res) => {
       }
       const w = buildWhere("update");
       const ids = (db.prepare(`SELECT id FROM "${t}"${w.sql}`).all(...w.params) as { id: string }[]).map((r) => r.id);
-      db.prepare(`UPDATE "${t}" SET ${keys.map((k) => `"${k}" = ?`).join(", ")}${w.sql}`).run(
-        ...keys.map((k) => set[k]),
-        ...w.params,
-      );
-      if (ids.length) emitChange(t);
+      const tx = db.transaction(() => {
+        if (t === "seasons" && Number(set.is_current) === 1 && ids.length) {
+          db.prepare(`UPDATE seasons SET is_current = 0 WHERE id != ?`).run(ids[0]);
+        }
+        db.prepare(`UPDATE "${t}" SET ${keys.map((k) => `"${k}" = ?`).join(", ")}${w.sql}`).run(
+          ...keys.map((k) => set[k]),
+          ...w.params,
+        );
+        if (t === "seasons" && ids.length) {
+          const updatedRow = db.prepare(`SELECT name, status, is_current FROM seasons WHERE id = ?`).get(ids[0]) as
+            | { name: string; status: string; is_current: number }
+            | undefined;
+          if (updatedRow) {
+            if (updatedRow.is_current) {
+              db.prepare(`UPDATE app_settings SET season = ? WHERE singleton = 1`).run(updatedRow.name);
+            }
+            const settings = db.prepare("SELECT id, season_statuses FROM app_settings WHERE singleton = 1").get() as
+              | { id: string; season_statuses?: string }
+              | undefined;
+            if (settings) {
+              let statuses: Record<string, string> = {};
+              try {
+                statuses = settings.season_statuses ? JSON.parse(settings.season_statuses) : {};
+              } catch {
+                statuses = {};
+              }
+              statuses[updatedRow.name] = updatedRow.status;
+              db.prepare("UPDATE app_settings SET season_statuses = ? WHERE id = ?").run(
+                JSON.stringify(statuses),
+                settings.id,
+              );
+            }
+          }
+        }
+      });
+      tx();
+      if (ids.length) {
+        emitChange(t);
+        if (t === "seasons") emitChange("app_settings");
+      }
       const data = q.returning ? selectByIds(ids).map((r) => outRow(t, r)) : null;
       return res.json({ data, error: null });
     }
@@ -517,15 +570,24 @@ queryRouter.post("/bulk-delete", (req, res) => {
   if (isGuest(user)) return res.status(403).json({ error: { message: "Myhman tertibinde pozup bolmaýar." } });
   const parsed = z
     .object({
-      table: z.enum(["matches", "teams", "team_players", "individual_registrations", "venues", "season_awards"]),
+      table: z.enum([
+        "matches",
+        "teams",
+        "team_players",
+        "individual_registrations",
+        "venues",
+        "season_awards",
+        "seasons",
+        "holidays",
+      ]),
       ids: z.array(z.string().min(1)).min(1).max(500),
     })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: { message: "Nädogry sorag." } });
 
   const { table, ids } = parsed.data;
-  if (table === "venues" && !isAdmin(user)) {
-    return res.status(403).json({ error: { message: "Diňe admin meýdançalary pozup biler." } });
+  if ((table === "venues" || table === "holidays") && !isAdmin(user)) {
+    return res.status(403).json({ error: { message: "Diňe admin bu maglumatlary pozup biler." } });
   }
   if (!isStaff(user)) {
     return res.status(403).json({ error: { message: "Diňe admin ýa-da trener pozup biler." } });
@@ -537,6 +599,44 @@ queryRouter.post("/bulk-delete", (req, res) => {
   res.json({ ok: true, deleted: Number(r.changes) });
 });
 
+// Atomically set the active current season and sync app_settings.season
+queryRouter.post("/seasons/set-current", (req, res) => {
+  const user = res.locals.user as AuthedUser;
+  if (!isStaff(user)) {
+    return res.status(403).json({ error: { message: "Diňe admin ýa-da trener häzirki möwsümi saýlap biler." } });
+  }
+  const parsed = z
+    .object({
+      id: z.string().trim().min(1).optional(),
+      name: z.string().trim().min(1).max(64).optional(),
+    })
+    .refine((d) => Boolean(d.id || d.name), { message: "Möwsüm görkezilmedi." })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: { message: "Nädogry möwsüm maglumaty." } });
+
+  const seasonRow = parsed.data.id
+    ? (db.prepare("SELECT id, name FROM seasons WHERE id = ?").get(parsed.data.id) as
+        | { id: string; name: string }
+        | undefined)
+    : (db.prepare("SELECT id, name FROM seasons WHERE name = ?").get(parsed.data.name) as
+        | { id: string; name: string }
+        | undefined);
+
+  if (!seasonRow) {
+    return res.status(404).json({ error: { message: "Möwsüm tapylmady." } });
+  }
+
+  db.transaction(() => {
+    db.prepare("UPDATE seasons SET is_current = 0").run();
+    db.prepare("UPDATE seasons SET is_current = 1 WHERE id = ?").run(seasonRow.id);
+    db.prepare("UPDATE app_settings SET season = ? WHERE singleton = 1").run(seasonRow.name);
+  })();
+
+  emitChange("seasons");
+  emitChange("app_settings");
+  res.json({ ok: true, season: seasonRow.name, id: seasonRow.id });
+});
+
 // Toggle season completion status (active | completed)
 queryRouter.post("/season-status", (req, res) => {
   const user = res.locals.user as AuthedUser;
@@ -545,7 +645,7 @@ queryRouter.post("/season-status", (req, res) => {
   }
   const parsed = z
     .object({
-      season: z.string().trim().min(1).max(32),
+      season: z.string().trim().min(1).max(64),
       status: z.enum(["active", "completed"]),
     })
     .safeParse(req.body);
@@ -561,12 +661,29 @@ queryRouter.post("/season-status", (req, res) => {
     current = {};
   }
   current[parsed.data.season] = parsed.data.status;
-  if (row) {
-    db.prepare("UPDATE app_settings SET season_statuses = ? WHERE id = ?").run(
-      JSON.stringify(current),
-      row.id,
-    );
-    emitChange("app_settings");
-  }
+
+  db.transaction(() => {
+    if (row) {
+      db.prepare("UPDATE app_settings SET season_statuses = ? WHERE id = ?").run(
+        JSON.stringify(current),
+        row.id,
+      );
+    }
+    const existingSeason = db.prepare("SELECT id FROM seasons WHERE name = ?").get(parsed.data.season) as
+      | { id: string }
+      | undefined;
+    if (existingSeason) {
+      db.prepare("UPDATE seasons SET status = ? WHERE id = ?").run(parsed.data.status, existingSeason.id);
+    } else {
+      db.prepare("INSERT INTO seasons (id, name, status, is_current) VALUES (?, ?, ?, 0)").run(
+        crypto.randomUUID(),
+        parsed.data.season,
+        parsed.data.status,
+      );
+    }
+  })();
+
+  emitChange("app_settings");
+  emitChange("seasons");
   res.json({ ok: true, season_statuses: current });
 });

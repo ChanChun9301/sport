@@ -6,11 +6,15 @@ export type CreateUserInput = {
   password: string;
   role: "admin" | "coach" | "player";
   faculty?: string | null;
+  department?: string | null;
+  team_name?: string | null;
 };
 
 export type UpdateUserInput = {
   full_name?: string;
   faculty?: string | null;
+  department?: string | null;
+  team_name?: string | null;
   role?: "admin" | "coach" | "player";
   password?: string;
 };

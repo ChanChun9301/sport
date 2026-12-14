@@ -3,10 +3,19 @@ import { useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/db";
 import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
-import { ALL_SPORTS, DEFAULT_SEASONS, SPORT_LABELS, teamParticipatesIn } from "@/lib/sports";
+import {
+  ALL_SPORTS,
+  SPORT_LABELS,
+  formatMatchParticipantsTitle,
+  getMatchParticipants,
+  getMatchSportLabel,
+  teamParticipatesIn,
+} from "@/lib/sports";
+import { useSeasons } from "@/lib/use-seasons";
 import { computeOverallTeamStats, type MatchLite } from "@/lib/standings";
 import { TeamFormDialog, PlayerFormDialog, type TeamPlayer } from "@/routes/_app/teams";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { SortableHead, sortRows, toggleSort, type SortState } from "@/components/ui/sortable-head";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -30,10 +39,14 @@ import {
 import { toast } from "sonner";
 import { Archive, ArrowLeft, Pencil, Plus, RotateCcw, Star, Trash2, UserCheck } from "lucide-react";
 
+type RosterSortKey = "jersey" | "name" | "sport" | "faculty" | "period" | "rating";
+type MatchSortKey = "season" | "match_date" | "sport" | "opponent" | "score" | "status";
+
 function TeamProfile() {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, role } = useAuth();
+  const { seasonNames, currentSeason } = useSeasons();
   const [team, setTeam] = useState<any>(null);
   const [players, setPlayers] = useState<TeamPlayer[]>([]);
   const [matches, setMatches] = useState<MatchLite[]>([]);
@@ -43,6 +56,14 @@ function TeamProfile() {
   const [rosterTab, setRosterTab] = useState<"active" | "former">(
     searchParams.get("roster") === "former" ? "former" : "active",
   );
+  const [rosterSort, setRosterSort] = useState<SortState<RosterSortKey> | null>({
+    key: "rating",
+    dir: "desc",
+  });
+  const [matchSort, setMatchSort] = useState<SortState<MatchSortKey> | null>({
+    key: "match_date",
+    dir: "desc",
+  });
   const [editOpen, setEditOpen] = useState(false);
   const [playerDialog, setPlayerDialog] = useState<{ player?: TeamPlayer } | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -53,16 +74,19 @@ function TeamProfile() {
     const [tRes, pRes, mRes, allTRes] = await Promise.all([
       db.from("teams").select("*").eq("id", id).maybeSingle(),
       db.from("team_players").select("*").eq("team_id", id).order("rating", { ascending: false }),
-      db
-        .from("matches")
-        .select("*")
-        .or(`team1_id.eq.${id},team2_id.eq.${id}`)
-        .order("match_date", { ascending: false }),
+      db.from("matches").select("*").order("match_date", { ascending: false }),
       db.from("teams").select("id,name"),
     ]);
     setTeam(tRes.data);
     setPlayers((pRes.data as TeamPlayer[]) ?? []);
-    setMatches((mRes.data ?? []) as MatchLite[]);
+    const allMatches = (mRes.data ?? []) as MatchLite[];
+    const related = allMatches.filter(
+      (m) =>
+        m.team1_id === id ||
+        m.team2_id === id ||
+        getMatchParticipants(m).some((p) => p.team_id === id || p.ref_id === id),
+    );
+    setMatches(related);
     const map: Record<string, string> = {};
     (allTRes.data ?? []).forEach((x: any) => (map[x.id] = x.name));
     setTeamNames(map);
@@ -75,15 +99,51 @@ function TeamProfile() {
   }, [id]);
 
   const seasons = useMemo(() => {
-    const s = new Set<string>(DEFAULT_SEASONS);
+    const s = new Set<string>(seasonNames);
     matches.forEach((m) => m.season && s.add(m.season));
     return Array.from(s).sort((a, b) => b.localeCompare(a));
-  }, [matches]);
+  }, [seasonNames, matches]);
 
-  const filteredMatches = useMemo(
-    () => (seasonFilter === "all" ? matches : matches.filter((m) => (m.season ?? DEFAULT_SEASONS[0]) === seasonFilter)),
-    [matches, seasonFilter],
-  );
+  const getOpponentLabel = (m: any) => {
+    const parts = getMatchParticipants(m);
+    if (parts.length > 2) {
+      return formatMatchParticipantsTitle(m, teamNames);
+    }
+    if (m.team1_id === id) {
+      return teamNames[m.team2_id] ?? m.details?.custom_team2_name ?? "—";
+    }
+    if (m.team2_id === id) {
+      return teamNames[m.team1_id] ?? m.details?.custom_team1_name ?? "—";
+    }
+    return formatMatchParticipantsTitle(m, teamNames);
+  };
+
+  const filteredMatches = useMemo(() => {
+    const base =
+      seasonFilter === "all"
+        ? matches
+        : matches.filter((m) => (m.season ?? currentSeason) === seasonFilter);
+    return sortRows(base, matchSort, (m: any, key) => {
+      switch (key) {
+        case "season":
+          return m.season ?? currentSeason;
+        case "match_date":
+          return m.match_date ?? "";
+        case "sport":
+          return getMatchSportLabel(m);
+        case "opponent":
+          return getOpponentLabel(m);
+        case "score": {
+          if (m.status !== "completed") return -9999;
+          const mine = m.team1_id === id ? m.score1 ?? 0 : m.score2 ?? 0;
+          const theirs = m.team1_id === id ? m.score2 ?? 0 : m.score1 ?? 0;
+          return mine - theirs;
+        }
+        case "status":
+          return m.status;
+      }
+    });
+  }, [matches, seasonFilter, currentSeason, matchSort, teamNames, id]);
 
   const activePlayers = useMemo(
     () => players.filter((p) => (p.status ?? "active") !== "former"),
@@ -96,10 +156,27 @@ function TeamProfile() {
 
   const filteredPlayers = useMemo(() => {
     const base = rosterTab === "former" ? formerPlayers : activePlayers;
-    return sportFilter === "all"
-      ? base
-      : base.filter((p) => (p.sport ?? team?.sport) === sportFilter);
-  }, [rosterTab, activePlayers, formerPlayers, sportFilter, team?.sport]);
+    const bySport =
+      sportFilter === "all"
+        ? base
+        : base.filter((p) => (p.sport ?? team?.sport) === sportFilter);
+    return sortRows(bySport, rosterSort, (p, key) => {
+      switch (key) {
+        case "jersey":
+          return p.jersey_number;
+        case "name":
+          return p.full_name;
+        case "sport":
+          return SPORT_LABELS[p.sport ?? team?.sport] ?? "";
+        case "faculty":
+          return [p.position, p.group_name, p.faculty].filter(Boolean).join(" ");
+        case "period":
+          return rosterTab === "former" ? p.left_season || p.seasons_played || "" : p.seasons_played || "";
+        case "rating":
+          return p.rating ?? 1000;
+      }
+    });
+  }, [rosterTab, activePlayers, formerPlayers, sportFilter, team?.sport, rosterSort]);
 
   if (!team) return <div className="p-10 text-muted-foreground">Ýüklenýär...</div>;
 
@@ -115,7 +192,7 @@ function TeamProfile() {
       .from("team_players")
       .update({
         status: nextStatus,
-        left_season: nextStatus === "former" ? p.left_season || DEFAULT_SEASONS[0] : null,
+        left_season: nextStatus === "former" ? p.left_season || currentSeason : null,
       })
       .eq("id", p.id);
     if (error) return toast.error(error.message);
@@ -281,12 +358,44 @@ function TeamProfile() {
                       />
                     </TableHead>
                   )}
-                  <TableHead className="w-12">№</TableHead>
-                  <TableHead>Oýunçy</TableHead>
-                  <TableHead>Sport</TableHead>
-                  <TableHead>Pozisiýa / Fakultet</TableHead>
-                  <TableHead>{rosterTab === "former" ? "Möwsümler / Çykan ýyly" : "Döwür / Boýy"}</TableHead>
-                  <TableHead className="text-right">Reýting</TableHead>
+                  <SortableHead
+                    label="№"
+                    sortKey="jersey"
+                    sort={rosterSort}
+                    onSort={(k) => setRosterSort((p) => toggleSort(p, k))}
+                    className="w-14"
+                  />
+                  <SortableHead
+                    label="Oýunçy"
+                    sortKey="name"
+                    sort={rosterSort}
+                    onSort={(k) => setRosterSort((p) => toggleSort(p, k))}
+                  />
+                  <SortableHead
+                    label="Sport"
+                    sortKey="sport"
+                    sort={rosterSort}
+                    onSort={(k) => setRosterSort((p) => toggleSort(p, k))}
+                  />
+                  <SortableHead
+                    label="Pozisiýa / Fakultet"
+                    sortKey="faculty"
+                    sort={rosterSort}
+                    onSort={(k) => setRosterSort((p) => toggleSort(p, k))}
+                  />
+                  <SortableHead
+                    label={rosterTab === "former" ? "Möwsümler / Çykan ýyly" : "Döwür / Boýy"}
+                    sortKey="period"
+                    sort={rosterSort}
+                    onSort={(k) => setRosterSort((p) => toggleSort(p, k))}
+                  />
+                  <SortableHead
+                    label="Reýting"
+                    sortKey="rating"
+                    sort={rosterSort}
+                    onSort={(k) => setRosterSort((p) => toggleSort(p, k, "desc"))}
+                    align="right"
+                  />
                   {canEdit && <TableHead className="w-28 text-right">Hereket</TableHead>}
                 </TableRow>
               </TableHeader>
@@ -349,7 +458,7 @@ function TeamProfile() {
                         </div>
                       ) : (
                         <div>
-                          <div>{p.seasons_played || "2025/2026"}</div>
+                          <div>{p.seasons_played || currentSeason}</div>
                           {(p.height_cm || p.birth_year) && (
                             <div className="text-[11px] opacity-80">
                               {[
@@ -436,27 +545,78 @@ function TeamProfile() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Möwsüm</TableHead>
-                  <TableHead>Sene</TableHead>
-                  <TableHead>Sport</TableHead>
-                  <TableHead>Garşydaş</TableHead>
-                  <TableHead>Hasap</TableHead>
-                  <TableHead>Ýagdaý</TableHead>
+                  <SortableHead
+                    label="Möwsüm"
+                    sortKey="season"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k, "desc"))}
+                  />
+                  <SortableHead
+                    label="Sene"
+                    sortKey="match_date"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k, "desc"))}
+                  />
+                  <SortableHead
+                    label="Sport"
+                    sortKey="sport"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k))}
+                  />
+                  <SortableHead
+                    label="Garşydaş"
+                    sortKey="opponent"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k))}
+                  />
+                  <SortableHead
+                    label="Hasap"
+                    sortKey="score"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k, "desc"))}
+                  />
+                  <SortableHead
+                    label="Ýagdaý"
+                    sortKey="status"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k))}
+                  />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filteredMatches.map((m: any) => {
-                  const opp = m.team1_id === id ? m.team2_id : m.team1_id;
                   const mine = m.team1_id === id ? m.score1 : m.score2;
                   const theirs = m.team1_id === id ? m.score2 : m.score1;
+                  const isHoliday = m.details?.stage === "holiday";
+                  const parts = getMatchParticipants(m);
+                  const myParticipant = parts.find((p) => p.team_id === id || p.ref_id === id);
+                  const scoreDisplay =
+                    m.status !== "completed"
+                      ? "—"
+                      : parts.length > 2 && myParticipant
+                        ? `${myParticipant.rank ? `${myParticipant.rank}-nji orun` : ""}${
+                            myParticipant.score != null
+                              ? `${myParticipant.rank ? " · " : ""}${myParticipant.score}${
+                                  m.details?.score_unit ? ` ${m.details.score_unit}` : ""
+                                }`
+                              : ""
+                          }` || "Tamamlandy"
+                        : `${mine ?? 0} : ${theirs ?? 0}`;
                   return (
                     <TableRow key={m.id}>
-                      <TableCell className="text-xs font-mono">{m.season ?? "2025/2026"}</TableCell>
+                      <TableCell className="text-xs font-mono">{m.season ?? currentSeason}</TableCell>
                       <TableCell className="font-mono">{m.match_date}</TableCell>
-                      <TableCell className="text-xs">{SPORT_LABELS[m.sport] ?? m.sport}</TableCell>
-                      <TableCell>{teamNames[opp] ?? "—"}</TableCell>
+                      <TableCell className="text-xs">
+                        <div>{getMatchSportLabel(m)}</div>
+                        {isHoliday && (
+                          <span className="inline-block mt-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                            {m.details?.holiday_name || "Baýramçylyk oýny"}
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell>{getOpponentLabel(m)}</TableCell>
                       <TableCell className="font-semibold tabular-nums">
-                        {m.status === "completed" ? `${mine ?? 0} : ${theirs ?? 0}` : "—"}
+                        {scoreDisplay}
                       </TableCell>
                       <TableCell className="text-muted-foreground text-xs">
                         {m.status === "completed" ? "Tamamlandy" : "Meýilleşdirilen"}

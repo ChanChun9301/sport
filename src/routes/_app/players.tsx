@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth-context";
 import { ALL_SPORTS, SPORT_LABELS } from "@/lib/sports";
 import { PlayerFormDialog, type Team, type TeamPlayer } from "@/routes/_app/teams";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { SortableHead, sortRows, toggleSort, type SortState } from "@/components/ui/sortable-head";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -31,6 +32,8 @@ import { toast } from "sonner";
 import { Archive, Pencil, Plus, Search, Star, Trash2, User, UserCheck, Users } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 
+type PlayerSortKey = "full_name" | "team" | "sport" | "position" | "status" | "rating";
+
 function PlayersPage() {
   const { role } = useAuth();
   const [players, setPlayers] = useState<TeamPlayer[]>([]);
@@ -39,7 +42,10 @@ function PlayersPage() {
   const [statusFilter, setStatusFilter] = useState<"active" | "former" | "all">("all");
   const [teamFilter, setTeamFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState<"rating_desc" | "name_asc" | "name_desc" | "team_asc">("rating_desc");
+  const [tableSort, setTableSort] = useState<SortState<PlayerSortKey> | null>({
+    key: "rating",
+    dir: "desc",
+  });
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string[] | null>(null);
@@ -82,44 +88,53 @@ function PlayersPage() {
     [players],
   );
 
+  const quickSortVal =
+    tableSort?.key === "rating" && tableSort.dir === "desc"
+      ? "rating_desc"
+      : tableSort?.key === "full_name" && tableSort.dir === "asc"
+        ? "name_asc"
+        : tableSort?.key === "full_name" && tableSort.dir === "desc"
+          ? "name_desc"
+          : tableSort?.key === "team" && tableSort.dir === "asc"
+            ? "team_asc"
+            : "custom";
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return players
-      .filter((p) => {
-        const st = p.status === "former" ? "former" : "active";
-        if (statusFilter !== "all" && st !== statusFilter) return false;
-        const sp = p.sport || teamsMap[p.team_id]?.sport || "voleybol";
-        if (filter !== "all" && sp !== filter) return false;
-        if (teamFilter !== "all" && p.team_id !== teamFilter) return false;
-        if (!q) return true;
-        const teamName = teamsMap[p.team_id]?.name ?? "";
-        return (
-          p.full_name.toLowerCase().includes(q) ||
-          teamName.toLowerCase().includes(q) ||
-          (p.group_name ?? "").toLowerCase().includes(q) ||
-          (p.faculty ?? "").toLowerCase().includes(q) ||
-          (p.position ?? "").toLowerCase().includes(q) ||
-          (p.seasons_played ?? "").toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        if (sortBy === "name_asc") {
-          return a.full_name.localeCompare(b.full_name, "tk", { sensitivity: "base" });
-        }
-        if (sortBy === "name_desc") {
-          return b.full_name.localeCompare(a.full_name, "tk", { sensitivity: "base" });
-        }
-        if (sortBy === "team_asc") {
-          const tA = teamsMap[a.team_id]?.name ?? "";
-          const tB = teamsMap[b.team_id]?.name ?? "";
-          return (
-            tA.localeCompare(tB, "tk", { sensitivity: "base" }) ||
-            a.full_name.localeCompare(b.full_name, "tk", { sensitivity: "base" })
-          );
-        }
-        return (b.rating ?? 1000) - (a.rating ?? 1000);
-      });
-  }, [players, teamsMap, statusFilter, filter, teamFilter, search, sortBy]);
+    const list = players.filter((p) => {
+      const st = p.status === "former" ? "former" : "active";
+      if (statusFilter !== "all" && st !== statusFilter) return false;
+      const sp = p.sport || teamsMap[p.team_id]?.sport || "voleybol";
+      if (filter !== "all" && sp !== filter) return false;
+      if (teamFilter !== "all" && p.team_id !== teamFilter) return false;
+      if (!q) return true;
+      const teamName = teamsMap[p.team_id]?.name ?? "";
+      return (
+        p.full_name.toLowerCase().includes(q) ||
+        teamName.toLowerCase().includes(q) ||
+        (p.group_name ?? "").toLowerCase().includes(q) ||
+        (p.faculty ?? "").toLowerCase().includes(q) ||
+        (p.position ?? "").toLowerCase().includes(q) ||
+        (p.seasons_played ?? "").toLowerCase().includes(q)
+      );
+    });
+    return sortRows(list, tableSort, (p, key) => {
+      switch (key) {
+        case "full_name":
+          return p.full_name;
+        case "team":
+          return teamsMap[p.team_id]?.name ?? "";
+        case "sport":
+          return SPORT_LABELS[p.sport || teamsMap[p.team_id]?.sport || "voleybol"] ?? "";
+        case "position":
+          return [p.group_name, p.position, p.faculty].filter(Boolean).join(" ");
+        case "status":
+          return p.status === "former" ? "Öňki" : "Häzirki";
+        case "rating":
+          return p.rating ?? 1000;
+      }
+    });
+  }, [players, teamsMap, statusFilter, filter, teamFilter, search, tableSort]);
 
   const allSelected = filtered.length > 0 && filtered.every((p) => selectedIds.includes(p.id));
 
@@ -227,7 +242,15 @@ function PlayersPage() {
             ))}
           </SelectContent>
         </Select>
-        <Select value={sortBy} onValueChange={(v) => setSortBy(v as any)}>
+        <Select
+          value={quickSortVal}
+          onValueChange={(v) => {
+            if (v === "rating_desc") setTableSort({ key: "rating", dir: "desc" });
+            else if (v === "name_asc") setTableSort({ key: "full_name", dir: "asc" });
+            else if (v === "name_desc") setTableSort({ key: "full_name", dir: "desc" });
+            else if (v === "team_asc") setTableSort({ key: "team", dir: "asc" });
+          }}
+        >
           <SelectTrigger className="w-48 h-9 text-xs">
             <SelectValue placeholder="Tertiple" />
           </SelectTrigger>
@@ -236,6 +259,7 @@ function PlayersPage() {
             <SelectItem value="name_asc">A–Z (Oýunçy ady)</SelectItem>
             <SelectItem value="name_desc">Z–A (Oýunçy ady)</SelectItem>
             <SelectItem value="team_asc">A–Z (Komanda boýunça)</SelectItem>
+            {quickSortVal === "custom" && <SelectItem value="custom">Sütün tertibi</SelectItem>}
           </SelectContent>
         </Select>
         {canManage && selectedIds.length > 0 && (
@@ -278,12 +302,43 @@ function PlayersPage() {
                   </TableHead>
                 )}
                 <TableHead className="w-12">#</TableHead>
-                <TableHead>Oýunçy</TableHead>
-                <TableHead>Komanda</TableHead>
-                <TableHead>Sport</TableHead>
-                <TableHead>Pozisiýa / Maglumat</TableHead>
-                <TableHead>Ýagdaý / Möwsüm</TableHead>
-                <TableHead className="text-right">Reýting</TableHead>
+                <SortableHead
+                  label="Oýunçy"
+                  sortKey="full_name"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Komanda"
+                  sortKey="team"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Sport"
+                  sortKey="sport"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Pozisiýa / Maglumat"
+                  sortKey="position"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Ýagdaý / Möwsüm"
+                  sortKey="status"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Reýting"
+                  sortKey="rating"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k, "desc"))}
+                  align="right"
+                />
                 {canManage && <TableHead className="w-20" />}
               </TableRow>
             </TableHeader>

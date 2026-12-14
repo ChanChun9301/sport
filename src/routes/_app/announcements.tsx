@@ -290,16 +290,45 @@ function AnnouncementFormDialog({
   const [content, setContent] = useState(existing?.content ?? "");
   const [sport, setSport] = useState(existing?.sport ?? "none");
   const [matchDate, setMatchDate] = useState(existing?.match_date ?? "");
-  const [venue, setVenue] = useState(existing?.venue ?? "");
+  const [venues, setVenues] = useState<Array<{ id: string; name: string; active: boolean }>>([]);
+  const [venueSelect, setVenueSelect] = useState<string>(existing?.venue || "_none");
+  const [customVenue, setCustomVenue] = useState<string>("");
   const [priority, setPriority] = useState<"normal" | "important" | "urgent">(
     existing?.priority ?? "normal",
   );
   const [pinned, setPinned] = useState(existing?.pinned ?? false);
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    void (async () => {
+      const { data } = await db.from("venues").select("id,name,active").order("name");
+      const activeList = ((data ?? []) as Array<{ id: string; name: string; active: boolean }>).filter(
+        (v) => v.active !== false,
+      );
+      setVenues(activeList);
+      if (existing?.venue) {
+        const existsInList = activeList.some((v) => v.name === existing.venue);
+        if (existsInList) {
+          setVenueSelect(existing.venue);
+          setCustomVenue("");
+        } else {
+          setVenueSelect("_custom");
+          setCustomVenue(existing.venue);
+        }
+      }
+    })();
+  }, [existing?.venue]);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim() || !content.trim()) return toast.error("Sözbaşy we mazmuny hökmany");
+    const finalVenue =
+      venueSelect === "_none"
+        ? null
+        : venueSelect === "_custom"
+          ? customVenue.trim() || null
+          : venueSelect.trim() || null;
+
     setSaving(true);
     const url = existing ? `/api/announcements/${existing.id}` : "/api/announcements";
     const method = existing ? "PUT" : "POST";
@@ -311,7 +340,7 @@ function AnnouncementFormDialog({
         content: content.trim(),
         sport: sport === "none" ? null : sport,
         match_date: matchDate.trim() || null,
-        venue: venue.trim() || null,
+        venue: finalVenue,
         priority,
         pinned,
       }),
@@ -381,12 +410,28 @@ function AnnouncementFormDialog({
           </div>
           <div className="space-y-1.5">
             <Label>Meýdança (islege görä)</Label>
-            <Input
-              value={venue}
-              onChange={(e) => setVenue(e.target.value)}
-              placeholder="Esasy sport zaly"
-              maxLength={120}
-            />
+            <Select value={venueSelect} onValueChange={setVenueSelect}>
+              <SelectTrigger>
+                <SelectValue placeholder="Meýdança saýlaň" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="_none">Meýdança saýlanmadyk</SelectItem>
+                {venues.map((v) => (
+                  <SelectItem key={v.id} value={v.name}>
+                    {v.name}
+                  </SelectItem>
+                ))}
+                <SelectItem value="_custom">Başga meýdança ýaz...</SelectItem>
+              </SelectContent>
+            </Select>
+            {venueSelect === "_custom" && (
+              <Input
+                value={customVenue}
+                onChange={(e) => setCustomVenue(e.target.value)}
+                placeholder="Meýdançanyň adyny ýazyň"
+                maxLength={120}
+              />
+            )}
           </div>
         </div>
 

@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/table";
 import { toast } from "sonner";
 import { Plus, Pencil, Search, Trash2, MapPin } from "lucide-react";
+import { SortableHead, sortRows, toggleSort, type SortState } from "@/components/ui/sortable-head";
 
 const KIND_LABELS: Record<string, string> = {
   zal: "Sport zaly",
@@ -51,13 +52,18 @@ type Venue = {
   active: boolean;
 };
 
+type VenueSortKey = "name" | "kind" | "location" | "capacity" | "active";
+
 function VenuesPage() {
   const { role } = useAuth();
   const [rows, setRows] = useState<Venue[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState<string>("all");
-  const [sortBy, setSortBy] = useState<"name_asc" | "name_desc" | "capacity_desc">("name_asc");
+  const [tableSort, setTableSort] = useState<SortState<VenueSortKey> | null>({
+    key: "name",
+    dir: "asc",
+  });
   const [editing, setEditing] = useState<Venue | null>(null);
   const [open, setOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -93,24 +99,41 @@ function VenuesPage() {
     load();
   }
 
+  const quickSortVal =
+    tableSort?.key === "name" && tableSort.dir === "asc"
+      ? "name_asc"
+      : tableSort?.key === "name" && tableSort.dir === "desc"
+        ? "name_desc"
+        : tableSort?.key === "capacity" && tableSort.dir === "desc"
+          ? "capacity_desc"
+          : "custom";
+
   const visibleRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows
-      .filter((r) => {
-        if (kindFilter !== "all" && r.kind !== kindFilter) return false;
-        if (q) {
-          const hit =
-            r.name.toLowerCase().includes(q) || (r.location ?? "").toLowerCase().includes(q);
-          if (!hit) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortBy === "name_desc") return b.name.localeCompare(a.name, "tk", { sensitivity: "base" });
-        if (sortBy === "capacity_desc") return (b.capacity ?? 0) - (a.capacity ?? 0);
-        return a.name.localeCompare(b.name, "tk", { sensitivity: "base" });
-      });
-  }, [rows, search, kindFilter, sortBy]);
+    const list = rows.filter((r) => {
+      if (kindFilter !== "all" && r.kind !== kindFilter) return false;
+      if (q) {
+        const hit =
+          r.name.toLowerCase().includes(q) || (r.location ?? "").toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+    return sortRows(list, tableSort, (r, key) => {
+      switch (key) {
+        case "name":
+          return r.name;
+        case "kind":
+          return KIND_LABELS[r.kind] ?? r.kind;
+        case "location":
+          return r.location ?? "";
+        case "capacity":
+          return r.capacity;
+        case "active":
+          return r.active;
+      }
+    });
+  }, [rows, search, kindFilter, tableSort]);
 
   const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.includes(r.id));
 
@@ -170,7 +193,14 @@ function VenuesPage() {
             ))}
           </SelectContent>
         </Select>
-        <Select value={sortBy} onValueChange={(v) => setSortBy(v as any)}>
+        <Select
+          value={quickSortVal}
+          onValueChange={(v) => {
+            if (v === "name_asc") setTableSort({ key: "name", dir: "asc" });
+            else if (v === "name_desc") setTableSort({ key: "name", dir: "desc" });
+            else if (v === "capacity_desc") setTableSort({ key: "capacity", dir: "desc" });
+          }}
+        >
           <SelectTrigger className="w-44 h-9 text-xs">
             <SelectValue placeholder="Tertiple" />
           </SelectTrigger>
@@ -178,6 +208,7 @@ function VenuesPage() {
             <SelectItem value="name_asc">A–Z (Ady)</SelectItem>
             <SelectItem value="name_desc">Z–A (Ady)</SelectItem>
             <SelectItem value="capacity_desc">Sygym (köp → az)</SelectItem>
+            {quickSortVal === "custom" && <SelectItem value="custom">Sütün tertibi</SelectItem>}
           </SelectContent>
         </Select>
       </div>
@@ -226,11 +257,36 @@ function VenuesPage() {
                     />
                   </TableHead>
                 )}
-                <TableHead>Ady</TableHead>
-                <TableHead>Görnüşi</TableHead>
-                <TableHead>Ýerleşýän ýeri</TableHead>
-                <TableHead>Sygym</TableHead>
-                <TableHead>Ýagdaý</TableHead>
+                <SortableHead
+                  label="Ady"
+                  sortKey="name"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Görnüşi"
+                  sortKey="kind"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Ýerleşýän ýeri"
+                  sortKey="location"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Sygym"
+                  sortKey="capacity"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k, "desc"))}
+                />
+                <SortableHead
+                  label="Ýagdaý"
+                  sortKey="active"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k, "desc"))}
+                />
                 {canManage && <TableHead className="w-28" />}
               </TableRow>
             </TableHeader>

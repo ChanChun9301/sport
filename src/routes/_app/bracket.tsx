@@ -3,6 +3,7 @@ import { useSearchParams, Link } from "react-router-dom";
 import { db } from "@/lib/db";
 import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
+import { useSeasons } from "@/lib/use-seasons";
 import { DEFAULT_SEASONS, SPORT_LABELS, teamParticipatesIn } from "@/lib/sports";
 import type { SportKind } from "@/lib/schedule-generator";
 import {
@@ -30,15 +31,21 @@ import {
 } from "@/lib/export-report";
 import { LeagueBracket } from "@/components/league-bracket";
 import { ReportExportDialog } from "@/components/report-export-dialog";
+import { SeasonAwardDialog, type IndividualLite } from "@/components/season-award-dialog";
 import {
+  buildScorersFromPlayerStats,
+  initPlayerStatsFromDetails,
   MatchLineupEditor,
   MatchMvpPicker,
+  MatchPlayerStatsEditor,
   type ClubPlayerLite,
   type LineupSlot,
   type MatchLineups,
   type MatchMvpValue,
+  type PlayerMatchStatEntry,
 } from "@/components/match-extras-editor";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { SortableHead, sortRows, toggleSort, type SortState } from "@/components/ui/sortable-head";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -101,14 +108,6 @@ import {
 
 const BRACKET_SIZES: BracketSize[] = [8, 6, 4, 2];
 
-const AWARD_TITLE_PRESETS = [
-  "Möwsümiň iň gowy oýunçysy",
-  "Finalyň iň gowy oýunçysy",
-  "Iň gowy hüjümçi",
-  "Iň gowy goragçy",
-  "Iň ökde ýaş oýunçy",
-];
-
 type SeasonAwardRow = {
   id: string;
   season: string;
@@ -125,6 +124,8 @@ type LeagueScope = "league" | "all";
 type LeagueStatusFilter = "all" | "qualified" | "bye" | "league" | "played";
 type LeagueSortBy = "points" | "rating" | "wins" | "diff" | "played" | "name_asc" | "name_desc";
 
+type LeagueSortKey = "rank" | "name" | "played" | "wins" | "draws" | "losses" | "scored" | "diff" | "winRate" | "points" | "rating" | "status";
+
 function formatLineupSlots(slots: LineupSlot[] | undefined): string[] {
   if (!Array.isArray(slots)) return [];
   return slots
@@ -134,16 +135,26 @@ function formatLineupSlots(slots: LineupSlot[] | undefined): string[] {
 
 function BracketPage() {
   const { user, role } = useAuth();
+  const { seasonNames, currentSeason } = useSeasons();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialSport = (searchParams.get("sport") as SportKind) || "voleybol";
   const [sport, setSport] = useState<SportKind>(
     Object.keys(SPORT_LABELS).includes(initialSport) ? initialSport : "voleybol",
   );
   const [season, setSeason] = useState<string>(DEFAULT_SEASONS[0]);
+  const [seasonInitialized, setSeasonInitialized] = useState(false);
+
+  useEffect(() => {
+    if (!seasonInitialized && currentSeason) {
+      setSeason(currentSeason);
+      setSeasonInitialized(true);
+    }
+  }, [currentSeason, seasonInitialized]);
 
   const [matches, setMatches] = useState<BracketMatch[]>([]);
   const [teams, setTeams] = useState<any[]>([]);
   const [clubPlayers, setClubPlayers] = useState<ClubPlayerLite[]>([]);
+  const [individuals, setIndividuals] = useState<IndividualLite[]>([]);
   const [seasonAwards, setSeasonAwards] = useState<SeasonAwardRow[]>([]);
   const [sportModes, setSportModes] = useState<Record<string, { mode?: string; bracket_size?: BracketSize }>>({});
   const [seasonStatuses, setSeasonStatuses] = useState<Record<string, "active" | "completed">>({});
@@ -166,22 +177,25 @@ function BracketPage() {
   const [leagueSearch, setLeagueSearch] = useState("");
   const [leagueStatusFilter, setLeagueStatusFilter] = useState<LeagueStatusFilter>("all");
   const [leagueSortBy, setLeagueSortBy] = useState<LeagueSortBy>("points");
+  const [leagueTableSort, setLeagueTableSort] = useState<SortState<LeagueSortKey> | null>(null);
 
   const canManage = role === "admin" || role === "coach";
 
   async function loadAll() {
     setLoading(true);
-    const [mRes, tRes, cpRes, awRes, sRes, vRes] = await Promise.all([
+    const [mRes, tRes, cpRes, indRes, awRes, sRes, vRes] = await Promise.all([
       db.from("matches").select("*").order("round_number", { ascending: true }),
       db.from("teams").select("id,name,sport,sports,logo_url,rating"),
       db.from("team_players").select("id,team_id,full_name,sport,position,jersey_number").order("full_name"),
+      db.from("individual_registrations").select("id,full_name,sport").order("full_name"),
       db.from("season_awards").select("*").order("created_at", { ascending: false }),
       db.from("app_settings").select("sport_modes,season_statuses").limit(1).maybeSingle(),
-      db.from("venues").select("id,name").eq("active", true),
+      db.from("venues").select("id,name").eq("active", true).order("name"),
     ]);
     setMatches((mRes.data as BracketMatch[]) ?? []);
     setTeams(tRes.data ?? []);
     setClubPlayers((cpRes.data as ClubPlayerLite[]) ?? []);
+    setIndividuals((indRes.data as IndividualLite[]) ?? []);
     setSeasonAwards((awRes.data as SeasonAwardRow[]) ?? []);
     setSportModes((sRes.data as any)?.sport_modes ?? {});
     setSeasonStatuses((sRes.data as any)?.season_statuses ?? {});
@@ -191,14 +205,15 @@ function BracketPage() {
 
   useEffect(() => {
     loadAll();
-    const off = db.subscribe(["matches", "teams", "team_players", "season_awards", "app_settings"], () =>
-      loadAll(),
+    const off = db.subscribe(
+      ["matches", "teams", "team_players", "individual_registrations", "season_awards", "app_settings", "venues", "seasons"],
+      () => loadAll(),
     );
     return off;
   }, []);
 
   const availableSeasons = useMemo(() => {
-    const set = new Set<string>(DEFAULT_SEASONS);
+    const set = new Set<string>(seasonNames);
     matches.forEach((m) => {
       if (m.season) set.add(m.season);
     });
@@ -206,7 +221,7 @@ function BracketPage() {
       if (a.season) set.add(a.season);
     });
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [matches, seasonAwards]);
+  }, [seasonNames, matches, seasonAwards]);
 
   const sportParticipants = useMemo<BracketParticipant[]>(() => {
     return teams
@@ -257,7 +272,12 @@ function BracketPage() {
   );
 
   const leagueMatches = useMemo(
-    () => seasonSportMatches.filter((m) => m.details?.stage !== "bracket"),
+    () =>
+      seasonSportMatches.filter(
+        (m) =>
+          m.details?.stage !== "bracket" &&
+          !(m.details?.stage === "holiday" && m.details?.exclude_from_league !== false),
+      ),
     [seasonSportMatches],
   );
 
@@ -333,6 +353,37 @@ function BracketPage() {
       return true;
     });
 
+    if (leagueTableSort) {
+      return sortRows(list, leagueTableSort, (item, key) => {
+        switch (key) {
+          case "rank":
+            return item.rank;
+          case "name":
+            return item.participant.name;
+          case "played":
+            return item.row.played;
+          case "wins":
+            return item.row.wins;
+          case "draws":
+            return item.row.draws;
+          case "losses":
+            return item.row.losses;
+          case "scored":
+            return item.row.pointsFor;
+          case "diff":
+            return item.row.diff;
+          case "winRate":
+            return item.row.winRate;
+          case "points":
+            return item.row.points;
+          case "rating":
+            return item.row.rating;
+          case "status":
+            return item.bye ? 2 : item.qualified ? 1 : 0;
+        }
+      });
+    }
+
     if (leagueSortBy === "points") return list;
     return [...list].sort((a, b) => {
       if (leagueSortBy === "name_asc") {
@@ -347,7 +398,7 @@ function BracketPage() {
       if (leagueSortBy === "diff") return b.row.diff - a.row.diff || b.row.points - a.row.points;
       return 0;
     });
-  }, [fullStandingsRows, leagueSearch, leagueStatusFilter, leagueSortBy]);
+  }, [fullStandingsRows, leagueSearch, leagueStatusFilter, leagueSortBy, leagueTableSort]);
 
   const tournamentAnalytics = useMemo(() => {
     const activeRows = fullStandingsRows.map((x) => x.row).filter((r) => r.played > 0);
@@ -1161,7 +1212,10 @@ function BracketPage() {
 
             <Select
               value={leagueSortBy}
-              onValueChange={(v) => setLeagueSortBy(v as LeagueSortBy)}
+              onValueChange={(v) => {
+                setLeagueSortBy(v as LeagueSortBy);
+                setLeagueTableSort(null);
+              }}
             >
               <SelectTrigger className="w-[190px] h-9 text-xs">
                 <SelectValue placeholder="Tertipleme" />
@@ -1177,7 +1231,7 @@ function BracketPage() {
               </SelectContent>
             </Select>
 
-            {(leagueSearch || leagueStatusFilter !== "all" || leagueSortBy !== "points") && (
+            {(leagueSearch || leagueStatusFilter !== "all" || leagueSortBy !== "points" || leagueTableSort !== null) && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -1186,6 +1240,7 @@ function BracketPage() {
                   setLeagueSearch("");
                   setLeagueStatusFilter("all");
                   setLeagueSortBy("points");
+                  setLeagueTableSort(null);
                 }}
               >
                 Filtrleri arassala
@@ -1206,20 +1261,24 @@ function BracketPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-12">Orun</TableHead>
-                  <TableHead>Komanda</TableHead>
-                  <TableHead className="text-center">Oýun</TableHead>
-                  <TableHead className="text-center">Ýeňiş</TableHead>
-                  <TableHead className="text-center">Deň</TableHead>
-                  <TableHead className="text-center">Ýeňliş</TableHead>
-                  <TableHead className="text-center">
-                    {sport === "voleybol" ? "Setler (F:G)" : sport === "mini_futbol" ? "Gol (A:G)" : "Hasap (F:G)"}
-                  </TableHead>
-                  <TableHead className="text-center">Tapawut</TableHead>
-                  <TableHead className="text-center">Ýeňiş %</TableHead>
-                  <TableHead className="text-center">Utuk</TableHead>
-                  <TableHead className="text-center">Reýting</TableHead>
-                  <TableHead className="text-right">Pleý-off statusy</TableHead>
+                  <SortableHead label="Orun" sortKey="rank" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k))} className="w-12" />
+                  <SortableHead label="Komanda" sortKey="name" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k))} />
+                  <SortableHead label="Oýun" sortKey="played" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="center" />
+                  <SortableHead label="Ýeňiş" sortKey="wins" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="center" />
+                  <SortableHead label="Deň" sortKey="draws" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="center" />
+                  <SortableHead label="Ýeňliş" sortKey="losses" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="center" />
+                  <SortableHead
+                    label={sport === "voleybol" ? "Setler (F:G)" : sport === "mini_futbol" ? "Gol (A:G)" : "Hasap (F:G)"}
+                    sortKey="scored"
+                    sort={leagueTableSort}
+                    onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))}
+                    align="center"
+                  />
+                  <SortableHead label="Tapawut" sortKey="diff" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="center" />
+                  <SortableHead label="Ýeňiş %" sortKey="winRate" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="center" />
+                  <SortableHead label="Utuk" sortKey="points" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="center" />
+                  <SortableHead label="Reýting" sortKey="rating" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="center" />
+                  <SortableHead label="Pleý-off statusy" sortKey="status" sort={leagueTableSort} onSort={(k) => setLeagueTableSort((p) => toggleSort(p, k, "desc"))} align="right" />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1416,6 +1475,7 @@ function BracketPage() {
             match={editingMatch}
             participants={participantsMap}
             clubPlayers={clubPlayers}
+            venues={venues}
             onSave={(vals) => void handleSaveMatch(editingMatch, vals)}
             onClose={() => setEditingMatch(null)}
           />
@@ -1425,10 +1485,12 @@ function BracketPage() {
       <Dialog open={awardDialogOpen} onOpenChange={setAwardDialogOpen}>
         {awardDialogOpen && (
           <SeasonAwardDialog
-            season={season}
-            sport={sport}
-            teams={sportParticipants}
+            defaultSeason={season}
+            defaultSport={sport}
+            seasons={availableSeasons}
+            teams={teams.map((t) => ({ id: t.id, name: t.name }))}
             clubPlayers={clubPlayers}
+            individuals={individuals}
             userId={user?.id ?? null}
             onClose={() => setAwardDialogOpen(false)}
             onSaved={() => {
@@ -1472,12 +1534,14 @@ function BracketMatchScoreDialog({
   match,
   participants,
   clubPlayers,
+  venues,
   onSave,
   onClose,
 }: {
   match: BracketMatch;
   participants: Record<string, BracketParticipant>;
   clubPlayers: ClubPlayerLite[];
+  venues: Array<{ id: string; name: string }>;
   onSave: (v: {
     score1: number | null;
     score2: number | null;
@@ -1499,7 +1563,11 @@ function BracketMatchScoreDialog({
   const [status, setStatus] = useState(match.status ?? "planned");
   const [date, setDate] = useState(match.match_date);
   const [time, setTime] = useState(match.match_time?.slice(0, 5) ?? "15:00");
-  const [venue, setVenue] = useState(match.venue);
+
+  const initialVenue = match.venue || venues[0]?.name || "Esasy sport zaly";
+  const inVenueList = venues.some((v) => v.name === initialVenue);
+  const [venueSelect, setVenueSelect] = useState(inVenueList || venues.length === 0 ? initialVenue : "_custom");
+  const [customVenue, setCustomVenue] = useState(!inVenueList && venues.length > 0 ? initialVenue : "");
 
   const [mvp, setMvp] = useState<MatchMvpValue>({
     mvp_player_id: match.details?.mvp_player_id ?? null,
@@ -1512,6 +1580,12 @@ function BracketMatchScoreDialog({
     team1: Array.isArray(match.details?.lineups?.team1) ? match.details.lineups.team1 : [],
     team2: Array.isArray(match.details?.lineups?.team2) ? match.details.lineups.team2 : [],
   });
+
+  const [playerStats, setPlayerStats] = useState<PlayerMatchStatEntry[]>(() =>
+    initPlayerStatsFromDetails(match.details),
+  );
+
+  const resolvedVenue = (venueSelect === "_custom" ? customVenue : venueSelect).trim() || "Esasy sport zaly";
 
   return (
     <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
@@ -1560,7 +1634,26 @@ function BracketMatchScoreDialog({
           </div>
           <div className="space-y-1.5">
             <Label>Meýdança</Label>
-            <Input value={venue} onChange={(e) => setVenue(e.target.value)} />
+            <Select value={venueSelect} onValueChange={setVenueSelect}>
+              <SelectTrigger>
+                <SelectValue placeholder="Meýdança saýlaň" />
+              </SelectTrigger>
+              <SelectContent>
+                {venues.map((v) => (
+                  <SelectItem key={v.id} value={v.name}>
+                    {v.name}
+                  </SelectItem>
+                ))}
+                <SelectItem value="_custom">Başga meýdança ýaz...</SelectItem>
+              </SelectContent>
+            </Select>
+            {venueSelect === "_custom" && (
+              <Input
+                value={customVenue}
+                onChange={(e) => setCustomVenue(e.target.value)}
+                placeholder="Meýdançanyň adyny ýazyň"
+              />
+            )}
           </div>
         </div>
         <div className="grid grid-cols-2 gap-4">
@@ -1595,20 +1688,43 @@ function BracketMatchScoreDialog({
           value={lineups}
           onChange={setLineups}
         />
+
+        {(id1 || id2) && (
+          <MatchPlayerStatsEditor
+            sport={match.sport}
+            team1Id={id1}
+            team2Id={id2}
+            team1Name={name1}
+            team2Name={name2}
+            clubPlayers={clubPlayers}
+            value={playerStats}
+            onChange={setPlayerStats}
+          />
+        )}
       </div>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>
           Goý bolsun
         </Button>
         <Button
-          onClick={() =>
+          onClick={() => {
+            const cleanStats = playerStats
+              .filter((s) => s.name.trim())
+              .map((s) => ({
+                ...s,
+                name: s.name.trim(),
+                goals: Math.max(0, Number(s.goals) || 0),
+                assists: Math.max(0, Number(s.assists) || 0),
+                yellow_cards: Math.max(0, Number(s.yellow_cards) || 0),
+                red_cards: Math.max(0, Number(s.red_cards) || 0),
+              }));
             onSave({
               score1: score1 === "" ? null : Number(score1),
               score2: score2 === "" ? null : Number(score2),
               status,
               date,
               time,
-              venue,
+              venue: resolvedVenue,
               details: {
                 ...(match.details ?? {}),
                 mvp_player_id: mvp.mvp_player_id || null,
@@ -1621,173 +1737,13 @@ function BracketMatchScoreDialog({
                   team1: lineups.team1.filter((s) => s.player_name.trim()),
                   team2: lineups.team2.filter((s) => s.player_name.trim()),
                 },
+                player_stats: cleanStats,
+                scorers: buildScorersFromPlayerStats(cleanStats),
               },
-            })
-          }
+            });
+          }}
         >
           Ýatda sakla
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  );
-}
-
-function SeasonAwardDialog({
-  season,
-  sport,
-  teams,
-  clubPlayers,
-  userId,
-  onClose,
-  onSaved,
-}: {
-  season: string;
-  sport: SportKind;
-  teams: BracketParticipant[];
-  clubPlayers: ClubPlayerLite[];
-  userId: string | null;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const [awardTitle, setAwardTitle] = useState(AWARD_TITLE_PRESETS[0]);
-  const [teamId, setTeamId] = useState<string>(teams[0]?.id ?? "");
-  const [playerId, setPlayerId] = useState<string>("_custom");
-  const [playerName, setPlayerName] = useState("");
-  const [notes, setNotes] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const teamRoster = useMemo(() => {
-    const exact = clubPlayers.filter((p) => p.team_id === teamId && (!p.sport || p.sport === sport));
-    return exact.length > 0 ? exact : clubPlayers.filter((p) => p.team_id === teamId);
-  }, [clubPlayers, teamId, sport]);
-
-  const submit = async () => {
-    const picked = teamRoster.find((p) => p.id === playerId);
-    const finalName = picked ? picked.full_name : playerName.trim();
-    if (!finalName) {
-      toast.error("Oýunçyny saýlaň ýa-da adyny ýazyň");
-      return;
-    }
-    const teamObj = teams.find((t) => t.id === teamId);
-    setSaving(true);
-    const { error } = await db.from("season_awards").insert({
-      season,
-      sport,
-      award_title: awardTitle.trim() || AWARD_TITLE_PRESETS[0],
-      player_id: picked?.id ?? null,
-      player_name: finalName,
-      team_id: teamId || null,
-      team_name: teamObj?.name ?? null,
-      notes: notes.trim() || null,
-      created_by: userId,
-    });
-    setSaving(false);
-    if (error) {
-      toast.error(error.message);
-      return;
-    }
-    toast.success("Möwsümiň iň gowy oýunçysy saklandy");
-    onSaved();
-  };
-
-  return (
-    <DialogContent>
-      <DialogHeader>
-        <DialogTitle>Möwsümiň iň gowy oýunçysyny saýla</DialogTitle>
-        <DialogDescription>
-          {SPORT_LABELS[sport]} · {season} möwsümi üçin resmi baýrak belle
-        </DialogDescription>
-      </DialogHeader>
-      <div className="space-y-3.5">
-        <div className="space-y-1.5">
-          <Label>Baýragyň ady</Label>
-          <Select
-            value={AWARD_TITLE_PRESETS.includes(awardTitle) ? awardTitle : "_custom"}
-            onValueChange={(v) => setAwardTitle(v === "_custom" ? "" : v)}
-          >
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {AWARD_TITLE_PRESETS.map((t) => (
-                <SelectItem key={t} value={t}>
-                  {t}
-                </SelectItem>
-              ))}
-              <SelectItem value="_custom">Öz adyňy ýaz...</SelectItem>
-            </SelectContent>
-          </Select>
-          {!AWARD_TITLE_PRESETS.includes(awardTitle) && (
-            <Input
-              placeholder="Baýragyň ady"
-              value={awardTitle}
-              onChange={(e) => setAwardTitle(e.target.value)}
-            />
-          )}
-        </div>
-
-        <div className="space-y-1.5">
-          <Label>Komanda</Label>
-          <Select
-            value={teamId}
-            onValueChange={(tid) => {
-              setTeamId(tid);
-              setPlayerId("_custom");
-            }}
-          >
-            <SelectTrigger>
-              <SelectValue placeholder="Komanda saýlaň" />
-            </SelectTrigger>
-            <SelectContent>
-              {teams.map((t) => (
-                <SelectItem key={t.id} value={t.id}>
-                  {t.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="space-y-1.5">
-          <Label>Oýunçy</Label>
-          <Select value={playerId} onValueChange={setPlayerId}>
-            <SelectTrigger>
-              <SelectValue placeholder="Oýunçy saýlaň" />
-            </SelectTrigger>
-            <SelectContent>
-              {teamRoster.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.full_name}
-                  {p.position ? ` (${p.position})` : ""}
-                </SelectItem>
-              ))}
-              <SelectItem value="_custom">El bilen adyny ýaz...</SelectItem>
-            </SelectContent>
-          </Select>
-          {playerId === "_custom" && (
-            <Input
-              placeholder="Oýunçynyň doly ady"
-              value={playerName}
-              onChange={(e) => setPlayerName(e.target.value)}
-            />
-          )}
-        </div>
-
-        <div className="space-y-1.5">
-          <Label>Bellik (islege görä)</Label>
-          <Input
-            placeholder="Meselem: 14 gol, finalyň iň netijeli oýunçysy"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-          />
-        </div>
-      </div>
-      <DialogFooter>
-        <Button variant="outline" onClick={onClose}>
-          Goý bolsun
-        </Button>
-        <Button onClick={() => void submit()} disabled={saving}>
-          {saving ? "Saklanýar..." : "Sakla"}
         </Button>
       </DialogFooter>
     </DialogContent>

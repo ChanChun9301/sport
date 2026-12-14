@@ -3,8 +3,9 @@ import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "@/lib/auth-context";
 import { db } from "@/lib/db";
 import { uploadMedia } from "@/lib/media-upload";
-import { SPORT_LABELS } from "@/lib/sports";
+import { INSTITUT_DEPARTMENTS, INSTITUT_FACULTIES, SPORT_LABELS } from "@/lib/sports";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -30,7 +31,12 @@ function ProfilePage() {
   const [fullName, setFullName] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string>("");
   const [phone, setPhone] = useState("");
-  const [faculty, setFaculty] = useState("");
+  const [facultySelect, setFacultySelect] = useState("_none");
+  const [facultyCustom, setFacultyCustom] = useState("");
+  const [teamSelect, setTeamSelect] = useState("_none");
+  const [teamCustom, setTeamCustom] = useState("");
+  const [departmentSelect, setDepartmentSelect] = useState("_none");
+  const [departmentCustom, setDepartmentCustom] = useState("");
   const [favoriteSport, setFavoriteSport] = useState("none");
   const [bio, setBio] = useState("");
   const [saving, setSaving] = useState(false);
@@ -42,27 +48,86 @@ function ProfilePage() {
   const [changingPass, setChangingPass] = useState(false);
 
   const [myTeams, setMyTeams] = useState<any[]>([]);
+  const [allTeams, setAllTeams] = useState<Array<{ id: string; name: string }>>([]);
 
   useEffect(() => {
     if (!user || role === "guest") return;
     setFullName(user.full_name ?? "");
     setAvatarUrl(user.avatar_url ?? "");
     setPhone(user.phone ?? "");
-    setFaculty(user.faculty ?? "");
     setFavoriteSport(user.favorite_sport || "none");
     setBio(user.bio ?? "");
 
-    db.from("teams")
-      .select("id,name,sport,logo_url")
-      .or(`coach_id.eq.${user.id},created_by.eq.${user.id}`)
-      .then(({ data }) => {
-        setMyTeams(data ?? []);
-      });
+    const facVal = (user.faculty ?? "").trim();
+    if (!facVal) {
+      setFacultySelect("_none");
+      setFacultyCustom("");
+    } else if ((INSTITUT_FACULTIES as readonly string[]).includes(facVal)) {
+      setFacultySelect(facVal);
+      setFacultyCustom("");
+    } else {
+      setFacultySelect("_custom");
+      setFacultyCustom(facVal);
+    }
+
+    const depVal = (user.department ?? "").trim();
+    if (!depVal) {
+      setDepartmentSelect("_none");
+      setDepartmentCustom("");
+    } else if ((INSTITUT_DEPARTMENTS as readonly string[]).includes(depVal)) {
+      setDepartmentSelect(depVal);
+      setDepartmentCustom("");
+    } else {
+      setDepartmentSelect("_custom");
+      setDepartmentCustom(depVal);
+    }
+
+    Promise.all([
+      db
+        .from("teams")
+        .select("id,name,sport,logo_url")
+        .or(`coach_id.eq.${user.id},created_by.eq.${user.id}`),
+      db.from("teams").select("id,name").order("name", { ascending: true }),
+    ]).then(([myRes, allRes]) => {
+      setMyTeams(myRes.data ?? []);
+      const teamRows = ((allRes.data ?? []) as Array<{ id: string; name: string }>);
+      setAllTeams(teamRows);
+      const tVal = (user.team_name ?? "").trim();
+      if (!tVal) {
+        setTeamSelect("_none");
+        setTeamCustom("");
+      } else if (teamRows.some((t) => t.name === tVal)) {
+        setTeamSelect(tVal);
+        setTeamCustom("");
+      } else {
+        setTeamSelect("_custom");
+        setTeamCustom(tVal);
+      }
+    });
   }, [user, role]);
 
   if (role === "guest") {
     return <Navigate to="/dashboard" replace />;
   }
+
+  const resolvedFaculty =
+    facultySelect === "_none"
+      ? ""
+      : facultySelect === "_custom"
+        ? facultyCustom.trim()
+        : facultySelect;
+  const resolvedTeam =
+    teamSelect === "_none"
+      ? ""
+      : teamSelect === "_custom"
+        ? teamCustom.trim()
+        : teamSelect;
+  const resolvedDepartment =
+    departmentSelect === "_none"
+      ? ""
+      : departmentSelect === "_custom"
+        ? departmentCustom.trim()
+        : departmentSelect;
 
   async function handleAvatarFile(file?: File) {
     if (!file) return;
@@ -89,7 +154,9 @@ function ProfilePage() {
       full_name: fullName.trim(),
       avatar_url: avatarUrl.trim() || null,
       phone: phone.trim() || null,
-      faculty: faculty.trim() || null,
+      faculty: resolvedFaculty || null,
+      team_name: resolvedTeam || null,
+      department: resolvedDepartment || null,
       favorite_sport: favoriteSport === "none" ? null : favoriteSport,
       bio: bio.trim() || null,
     });
@@ -155,12 +222,6 @@ function ProfilePage() {
               <span className="font-mono">@{user.username}</span>
               <span aria-hidden="true">·</span>
               <span>{ROLE_LABELS[role ?? "player"]}</span>
-              {faculty && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{faculty}</span>
-                </>
-              )}
               {user.created_at && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -168,6 +229,25 @@ function ProfilePage() {
                 </>
               )}
             </div>
+            {(resolvedFaculty || resolvedTeam || resolvedDepartment) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {resolvedFaculty && (
+                  <Badge variant="secondary" className="text-xs">
+                    Fakultet: {resolvedFaculty}
+                  </Badge>
+                )}
+                {resolvedTeam && (
+                  <Badge variant="outline" className="text-xs">
+                    Topar: {resolvedTeam}
+                  </Badge>
+                )}
+                {resolvedDepartment && (
+                  <Badge variant="outline" className="text-xs">
+                    Bölüm: {resolvedDepartment}
+                  </Badge>
+                )}
+              </div>
+            )}
             <div className="pt-2 flex flex-wrap items-center gap-2">
               <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold cursor-pointer hover:opacity-90 transition-opacity">
                 <Camera className="size-3.5" />
@@ -219,15 +299,83 @@ function ProfilePage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="prof-faculty">Fakultet / Topar / Bölüm</Label>
-                  <Input
-                    id="prof-faculty"
-                    value={faculty}
-                    onChange={(e) => setFaculty(e.target.value)}
-                    placeholder="Sanly tehnologiýalar, 3-nji kurs"
-                    maxLength={120}
-                  />
+                  <Label>Fakultet</Label>
+                  <Select value={facultySelect} onValueChange={setFacultySelect}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Fakultet saýlaň" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                      {INSTITUT_FACULTIES.map((f) => (
+                        <SelectItem key={f} value={f}>
+                          {f}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="_custom">Başga (özüm ýazjak)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {facultySelect === "_custom" && (
+                    <Input
+                      value={facultyCustom}
+                      onChange={(e) => setFacultyCustom(e.target.value)}
+                      placeholder="Fakultetiň adyny ýazyň"
+                      maxLength={120}
+                    />
+                  )}
                 </div>
+
+                <div className="space-y-1.5">
+                  <Label>Topar / Komanda</Label>
+                  <Select value={teamSelect} onValueChange={setTeamSelect}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Topar saýlaň" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                      {allTeams.map((t) => (
+                        <SelectItem key={t.id} value={t.name}>
+                          {t.name}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="_custom">Başga topar (özüm ýazjak)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {teamSelect === "_custom" && (
+                    <Input
+                      value={teamCustom}
+                      onChange={(e) => setTeamCustom(e.target.value)}
+                      placeholder="Toparyň ýa-da okuw toparynyň ady"
+                      maxLength={120}
+                    />
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label>Bölüm</Label>
+                  <Select value={departmentSelect} onValueChange={setDepartmentSelect}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Bölüm saýlaň" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                      {INSTITUT_DEPARTMENTS.map((d) => (
+                        <SelectItem key={d} value={d}>
+                          {d}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="_custom">Başga bölüm (özüm ýazjak)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {departmentSelect === "_custom" && (
+                    <Input
+                      value={departmentCustom}
+                      onChange={(e) => setDepartmentCustom(e.target.value)}
+                      placeholder="Bölümiň adyny ýazyň"
+                      maxLength={120}
+                    />
+                  )}
+                </div>
+
                 <div className="space-y-1.5">
                   <Label htmlFor="prof-phone">Telefon belgisi</Label>
                   <Input

@@ -3,11 +3,13 @@ import { useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/db";
 import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
-import { ALL_SPORTS, SPORT_LABELS, teamParticipatesIn } from "@/lib/sports";
+import { ALL_SPORTS, INSTITUT_FACULTIES, SPORT_LABELS, teamParticipatesIn } from "@/lib/sports";
+import { useSeasons } from "@/lib/use-seasons";
 import { computeOverallTeamStats, type MatchLite } from "@/lib/standings";
 import { uploadMedia } from "@/lib/media-upload";
 import { SVG_CREST_PRESETS, buildTeamSvgFile } from "@/components/sport-logo";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { SortableHead, sortRows, toggleSort, type SortState } from "@/components/ui/sortable-head";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -75,6 +77,9 @@ export interface TeamPlayer {
   bio?: string | null;
 }
 
+type TeamSortKey = "name" | "sports" | "coach_name" | "players" | "wins" | "rating";
+type CardPlayerSortKey = "jersey" | "name" | "sport" | "rating";
+
 function TeamsPage() {
   const { user, role } = useAuth();
   const [teams, setTeams] = useState<Team[]>([]);
@@ -82,7 +87,11 @@ function TeamsPage() {
   const [matches, setMatches] = useState<MatchLite[]>([]);
   const [filter, setFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState<"rating_desc" | "name_asc" | "name_desc" | "players_desc" | "wins_desc">("rating_desc");
+  const [tableSort, setTableSort] = useState<SortState<TeamSortKey> | null>({
+    key: "rating",
+    dir: "desc",
+  });
+  const [cardPlayerSort, setCardPlayerSort] = useState<Record<string, SortState<CardPlayerSortKey>>>({});
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [loading, setLoading] = useState(true);
 
@@ -127,9 +136,22 @@ function TeamsPage() {
 
   const overallStats = useMemo(() => computeOverallTeamStats(teams, matches), [teams, matches]);
 
+  const quickSortVal =
+    tableSort?.key === "rating" && tableSort.dir === "desc"
+      ? "rating_desc"
+      : tableSort?.key === "name" && tableSort.dir === "asc"
+        ? "name_asc"
+        : tableSort?.key === "name" && tableSort.dir === "desc"
+          ? "name_desc"
+          : tableSort?.key === "wins" && tableSort.dir === "desc"
+            ? "wins_desc"
+            : tableSort?.key === "players" && tableSort.dir === "desc"
+              ? "players_desc"
+              : "custom";
+
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return teams
+    const list = teams
       .filter((t) => filter === "all" || teamParticipatesIn(t, filter))
       .filter((t) => {
         if (!q) return true;
@@ -139,26 +161,26 @@ function TeamsPage() {
           (t.coach_name ?? "").toLowerCase().includes(q) ||
           players.some((p) => p.full_name.toLowerCase().includes(q))
         );
-      })
-      .sort((a, b) => {
-        if (sortBy === "name_asc") {
-          return a.name.localeCompare(b.name, "tk", { sensitivity: "base" });
-        }
-        if (sortBy === "name_desc") {
-          return b.name.localeCompare(a.name, "tk", { sensitivity: "base" });
-        }
-        if (sortBy === "players_desc") {
-          return (playersByTeam[b.id]?.length ?? 0) - (playersByTeam[a.id]?.length ?? 0);
-        }
-        if (sortBy === "wins_desc") {
-          return (overallStats[b.id]?.wins ?? 0) - (overallStats[a.id]?.wins ?? 0);
-        }
-        return (
-          (overallStats[b.id]?.rating ?? b.rating ?? 1000) -
-          (overallStats[a.id]?.rating ?? a.rating ?? 1000)
-        );
       });
-  }, [teams, filter, search, playersByTeam, overallStats, sortBy]);
+    return sortRows(list, tableSort, (t, key) => {
+      switch (key) {
+        case "name":
+          return t.name;
+        case "sports":
+          return ALL_SPORTS.filter((sp) => teamParticipatesIn(t, sp))
+            .map((sp) => SPORT_LABELS[sp])
+            .join(" ");
+        case "coach_name":
+          return t.coach_name ?? "";
+        case "players":
+          return playersByTeam[t.id]?.length ?? 0;
+        case "wins":
+          return overallStats[t.id]?.wins ?? 0;
+        case "rating":
+          return overallStats[t.id]?.rating ?? t.rating ?? 1000;
+      }
+    });
+  }, [teams, filter, search, playersByTeam, overallStats, tableSort]);
 
   async function executeConfirmedDelete() {
     const c = confirmState;
@@ -250,7 +272,16 @@ function TeamsPage() {
               className="pl-9 h-9"
             />
           </div>
-          <Select value={sortBy} onValueChange={(v) => setSortBy(v as any)}>
+          <Select
+            value={quickSortVal}
+            onValueChange={(v) => {
+              if (v === "rating_desc") setTableSort({ key: "rating", dir: "desc" });
+              else if (v === "name_asc") setTableSort({ key: "name", dir: "asc" });
+              else if (v === "name_desc") setTableSort({ key: "name", dir: "desc" });
+              else if (v === "wins_desc") setTableSort({ key: "wins", dir: "desc" });
+              else if (v === "players_desc") setTableSort({ key: "players", dir: "desc" });
+            }}
+          >
             <SelectTrigger className="w-44 h-9 text-xs">
               <SelectValue placeholder="Tertiple" />
             </SelectTrigger>
@@ -260,6 +291,7 @@ function TeamsPage() {
               <SelectItem value="name_desc">Z–A (Komanda ady)</SelectItem>
               <SelectItem value="wins_desc">Ýeňiş sany boýunça</SelectItem>
               <SelectItem value="players_desc">Oýunçy sany boýunça</SelectItem>
+              {quickSortVal === "custom" && <SelectItem value="custom">Sütün tertibi</SelectItem>}
             </SelectContent>
           </Select>
           <div className="flex items-center rounded-lg border bg-card p-0.5">
@@ -356,12 +388,45 @@ function TeamsPage() {
                   </TableHead>
                 )}
                 <TableHead className="w-12">#</TableHead>
-                <TableHead>Komanda</TableHead>
-                <TableHead>Sport görnüşleri</TableHead>
-                <TableHead>Trener</TableHead>
-                <TableHead className="text-center">Oýunçy</TableHead>
-                <TableHead className="text-center">Ý / U</TableHead>
-                <TableHead className="text-right">Reýting</TableHead>
+                <SortableHead
+                  label="Komanda"
+                  sortKey="name"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Sport görnüşleri"
+                  sortKey="sports"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Trener"
+                  sortKey="coach_name"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Oýunçy"
+                  sortKey="players"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k, "desc"))}
+                  align="center"
+                />
+                <SortableHead
+                  label="Ý / U"
+                  sortKey="wins"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k, "desc"))}
+                  align="center"
+                />
+                <SortableHead
+                  label="Reýting"
+                  sortKey="rating"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k, "desc"))}
+                  align="right"
+                />
                 {canManageTeam && <TableHead className="w-24 text-right">Hereket</TableHead>}
               </TableRow>
             </TableHeader>
@@ -443,10 +508,23 @@ function TeamsPage() {
             const allPlayers = playersByTeam[t.id] ?? [];
             const activePlayers = allPlayers.filter((p) => (p.status ?? "active") !== "former");
             const formerPlayers = allPlayers.filter((p) => p.status === "former");
-            const cardPlayers =
+            const cardPlayersRaw =
               filter === "all"
                 ? activePlayers
                 : activePlayers.filter((p) => (p.sport || t.sport) === filter);
+            const activeCardSort = cardPlayerSort[t.id] ?? { key: "rating", dir: "desc" };
+            const cardPlayers = sortRows(cardPlayersRaw, activeCardSort, (p, key) => {
+              switch (key) {
+                case "jersey":
+                  return p.jersey_number;
+                case "name":
+                  return p.full_name;
+                case "sport":
+                  return SPORT_LABELS[p.sport || t.sport] ?? (p.sport || t.sport);
+                case "rating":
+                  return p.rating ?? 1000;
+              }
+            });
             const owns = role === "admin" || (role === "coach" && (t.coach_id === user?.id || canManageTeam));
             const st = overallStats[t.id] ?? { played: 0, wins: 0, draws: 0, losses: 0, rating: t.rating ?? 1000 };
             const activeSports = ALL_SPORTS.filter((sp) => teamParticipatesIn(t, sp));
@@ -563,10 +641,52 @@ function TeamsPage() {
                               />
                             </TableHead>
                           )}
-                          <TableHead className="w-10">№</TableHead>
-                          <TableHead>Ady</TableHead>
-                          <TableHead>Sport</TableHead>
-                          <TableHead className="text-right">Reýting</TableHead>
+                          <SortableHead
+                            label="№"
+                            sortKey="jersey"
+                            sort={activeCardSort}
+                            onSort={(k) =>
+                              setCardPlayerSort((prev) => ({
+                                ...prev,
+                                [t.id]: toggleSort(activeCardSort, k),
+                              }))
+                            }
+                            className="w-12"
+                          />
+                          <SortableHead
+                            label="Ady"
+                            sortKey="name"
+                            sort={activeCardSort}
+                            onSort={(k) =>
+                              setCardPlayerSort((prev) => ({
+                                ...prev,
+                                [t.id]: toggleSort(activeCardSort, k),
+                              }))
+                            }
+                          />
+                          <SortableHead
+                            label="Sport"
+                            sortKey="sport"
+                            sort={activeCardSort}
+                            onSort={(k) =>
+                              setCardPlayerSort((prev) => ({
+                                ...prev,
+                                [t.id]: toggleSort(activeCardSort, k),
+                              }))
+                            }
+                          />
+                          <SortableHead
+                            label="Reýting"
+                            sortKey="rating"
+                            sort={activeCardSort}
+                            onSort={(k) =>
+                              setCardPlayerSort((prev) => ({
+                                ...prev,
+                                [t.id]: toggleSort(activeCardSort, k, "desc"),
+                              }))
+                            }
+                            align="right"
+                          />
                           {owns && <TableHead className="w-16" />}
                         </TableRow>
                       </TableHeader>
@@ -938,6 +1058,7 @@ export function PlayerFormDialog({
   defaultSport?: string;
   onSaved: () => void;
 }) {
+  const { seasonNames, currentSeason } = useSeasons();
   const [selectedTeamId, setSelectedTeamId] = useState(existing?.team_id ?? team.id);
   const currentTeam = useMemo(
     () => teams?.find((t) => t.id === selectedTeamId) ?? team,
@@ -945,6 +1066,7 @@ export function PlayerFormDialog({
   );
   const allowedSports = ALL_SPORTS.filter((sp) => teamParticipatesIn(currentTeam, sp));
 
+  const initFac = (existing?.faculty ?? "").trim();
   const [fullName, setFullName] = useState(existing?.full_name ?? "");
   const [sport, setSport] = useState<string>(
     existing?.sport ?? defaultSport ?? allowedSports[0] ?? currentTeam.sport ?? "voleybol",
@@ -955,13 +1077,24 @@ export function PlayerFormDialog({
   const [jersey, setJersey] = useState(existing?.jersey_number != null ? String(existing.jersey_number) : "");
   const [position, setPosition] = useState(existing?.position ?? "");
   const [groupName, setGroupName] = useState(existing?.group_name ?? "");
-  const [faculty, setFaculty] = useState(existing?.faculty ?? "");
+  const [facultySelect, setFacultySelect] = useState(
+    !initFac ? "_none" : (INSTITUT_FACULTIES as readonly string[]).includes(initFac) ? initFac : "_custom",
+  );
+  const [facultyCustom, setFacultyCustom] = useState(
+    initFac && !(INSTITUT_FACULTIES as readonly string[]).includes(initFac) ? initFac : "",
+  );
   const [birthYear, setBirthYear] = useState(existing?.birth_year != null ? String(existing.birth_year) : "");
   const [heightCm, setHeightCm] = useState(existing?.height_cm != null ? String(existing.height_cm) : "");
   const [weightKg, setWeightKg] = useState(existing?.weight_kg != null ? String(existing.weight_kg) : "");
   const [phone, setPhone] = useState(existing?.phone ?? "");
-  const [seasonsPlayed, setSeasonsPlayed] = useState(existing?.seasons_played ?? "2025/2026");
-  const [leftSeason, setLeftSeason] = useState(existing?.left_season ?? "");
+  const [seasonsPlayed, setSeasonsPlayed] = useState(existing?.seasons_played ?? currentSeason);
+  const initLeft = (existing?.left_season ?? "").trim();
+  const [leftSeasonSelect, setLeftSeasonSelect] = useState(
+    initLeft ? (seasonNames.includes(initLeft) ? initLeft : "_custom") : currentSeason,
+  );
+  const [leftSeasonCustom, setLeftSeasonCustom] = useState(
+    initLeft && !seasonNames.includes(initLeft) ? initLeft : "",
+  );
   const [bio, setBio] = useState(existing?.bio ?? "");
   const [rating, setRating] = useState(String(existing?.rating ?? 1000));
   const [photoUrl, setPhotoUrl] = useState(existing?.photo_url ?? "");
@@ -999,6 +1132,15 @@ export function PlayerFormDialog({
       return toast.error("Agramy 30–180 kg aralygynda bolmaly");
     }
 
+    const facultyVal =
+      facultySelect === "_none"
+        ? ""
+        : facultySelect === "_custom"
+          ? facultyCustom.trim()
+          : facultySelect;
+    const leftSeasonVal =
+      leftSeasonSelect === "_custom" ? leftSeasonCustom.trim() : leftSeasonSelect;
+
     setSaving(true);
     const payload = {
       team_id: selectedTeamId,
@@ -1008,13 +1150,13 @@ export function PlayerFormDialog({
       jersey_number: jersey.trim() ? Number(jersey) : null,
       position: position.trim() || null,
       group_name: groupName.trim() || null,
-      faculty: faculty.trim() || null,
+      faculty: facultyVal || null,
       birth_year: parsedYear,
       height_cm: parsedHeight,
       weight_kg: parsedWeight,
       phone: phone.trim() || null,
       seasons_played: seasonsPlayed.trim() || null,
-      left_season: status === "former" ? leftSeason.trim() || "2024/2025" : null,
+      left_season: status === "former" ? leftSeasonVal || currentSeason : null,
       bio: bio.trim() || null,
       rating: Math.max(500, Math.min(3000, Number(rating) || 1000)),
       photo_url: photoUrl.trim() || null,
@@ -1210,12 +1352,28 @@ export function PlayerFormDialog({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <Label>Fakultet</Label>
-            <Input
-              value={faculty}
-              onChange={(e) => setFaculty(e.target.value)}
-              maxLength={120}
-              placeholder="Sanly tehnologiýalar fakulteti"
-            />
+            <Select value={facultySelect} onValueChange={setFacultySelect}>
+              <SelectTrigger>
+                <SelectValue placeholder="Fakultet saýlaň" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                {INSTITUT_FACULTIES.map((f) => (
+                  <SelectItem key={f} value={f}>
+                    {f}
+                  </SelectItem>
+                ))}
+                <SelectItem value="_custom">Başga (özüm ýazjak)</SelectItem>
+              </SelectContent>
+            </Select>
+            {facultySelect === "_custom" && (
+              <Input
+                value={facultyCustom}
+                onChange={(e) => setFacultyCustom(e.target.value)}
+                maxLength={120}
+                placeholder="Fakultetiň ady"
+              />
+            )}
           </div>
           <div className="space-y-1.5">
             <Label>Topar / Kurs</Label>
@@ -1287,12 +1445,27 @@ export function PlayerFormDialog({
             {status === "former" && (
               <div className="space-y-1.5">
                 <Label>Topardan çykan möwsümi</Label>
-                <Input
-                  value={leftSeason}
-                  onChange={(e) => setLeftSeason(e.target.value)}
-                  maxLength={32}
-                  placeholder="2024/2025"
-                />
+                <Select value={leftSeasonSelect} onValueChange={setLeftSeasonSelect}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Möwsüm saýlaň" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {seasonNames.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {s}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="_custom">Başga möwsüm</SelectItem>
+                  </SelectContent>
+                </Select>
+                {leftSeasonSelect === "_custom" && (
+                  <Input
+                    value={leftSeasonCustom}
+                    onChange={(e) => setLeftSeasonCustom(e.target.value)}
+                    maxLength={32}
+                    placeholder="Meselem: 2024/2025"
+                  />
+                )}
               </div>
             )}
           </div>
@@ -1301,12 +1474,27 @@ export function PlayerFormDialog({
         {(!teams || teams.length === 0) && status === "former" && (
           <div className="space-y-1.5">
             <Label>Topardan çykan möwsümi</Label>
-            <Input
-              value={leftSeason}
-              onChange={(e) => setLeftSeason(e.target.value)}
-              maxLength={32}
-              placeholder="2024/2025 (Uçurym / Geçdi)"
-            />
+            <Select value={leftSeasonSelect} onValueChange={setLeftSeasonSelect}>
+              <SelectTrigger>
+                <SelectValue placeholder="Möwsüm saýlaň" />
+              </SelectTrigger>
+              <SelectContent>
+                {seasonNames.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    {s}
+                  </SelectItem>
+                ))}
+                <SelectItem value="_custom">Başga möwsüm</SelectItem>
+              </SelectContent>
+            </Select>
+            {leftSeasonSelect === "_custom" && (
+              <Input
+                value={leftSeasonCustom}
+                onChange={(e) => setLeftSeasonCustom(e.target.value)}
+                maxLength={32}
+                placeholder="2024/2025 (Uçurym / Geçdi)"
+              />
+            )}
           </div>
         )}
 

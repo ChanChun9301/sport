@@ -40,6 +40,8 @@ const PAGE_TITLES: Record<string, string> = {
   "/suggestions": "Oýunçy teklipleri",
   "/media": "Surat we wideo galereýasy",
   "/venues": "Meýdançalar",
+  "/holidays": "Baýramçylyklar we bir gezeklik ýaryşlar",
+  "/seasons": "Möwsümler",
   "/profile": "Meniň profilim",
   "/users": "Ulanyjylary dolandyrmak",
   "/settings": "Sazlamalar",

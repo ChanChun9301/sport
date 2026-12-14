@@ -13,7 +13,7 @@ import {
   TextRun,
   WidthType,
 } from "docx";
-import { SPORT_LABELS } from "./sports";
+import { getMatchSportLabel, SPORT_LABELS } from "./sports";
 import { getMatchWinnerId, getParticipantId, pickBracketSize, type BracketMatch } from "./bracket";
 import type { MvpRow, ScorerRow, StandingRow } from "./standings";
 
@@ -30,6 +30,7 @@ export interface ExportMatchRow {
   match_date: string;
   match_time?: string;
   sport: string;
+  custom_sport_name?: string | null;
   round_number?: number;
   team1_name: string;
   team2_name: string;
@@ -40,6 +41,8 @@ export interface ExportMatchRow {
   mvp_name?: string | null;
   lineup1?: string[];
   lineup2?: string[];
+  score_summary?: string | null;
+  participants_summary?: string | null;
 }
 
 export interface ExportBracketMatchRow {
@@ -409,18 +412,18 @@ export function buildSeasonReportCsvString(report: SeasonReportPayload): string 
       csvRow(["Sene", "Wagt", "Sport", "Komanda 1", "Komanda 2", "Hasap", "Ýagdaý", "MVP", "Düzüm 1", "Düzüm 2"]),
     );
     report.matches.forEach((m) => {
-      const score = m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—";
+      const score = m.score_summary ?? (m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—");
       lines.push(
         csvRow([
           m.match_date,
           m.match_time?.slice(0, 5) ?? "",
-          SPORT_LABELS[m.sport] ?? m.sport,
+          getMatchSportLabel(m),
           m.team1_name,
           m.team2_name,
           score,
           m.status,
           m.mvp_name ?? "—",
-          m.lineup1?.join("; ") ?? "",
+          m.participants_summary ?? m.lineup1?.join("; ") ?? "",
           m.lineup2?.join("; ") ?? "",
         ]),
       );
@@ -442,7 +445,7 @@ const EMERALD_HEX = "047857";
 const EMERALD_DARK_HEX = "023D2D";
 const EMERALD_LIGHT_HEX = "ECFDF5";
 const GOLD_LIGHT_HEX = "FEF9C3";
-const DOCX_FONT = "Arial";
+const DOCX_FONT = "Times New Roman";
 
 function makeCell(text: string, opts?: { bold?: boolean; fill?: string; color?: string; align?: any }) {
   return new TableCell({
@@ -929,19 +932,22 @@ export function buildSeasonReportDocxDocument(report: SeasonReportPayload): Docu
           }),
           ...report.matches.slice(0, 50).map((m, idx) => {
             const notesParts: string[] = [];
+            if (m.participants_summary) notesParts.push(`Gatnaşyjylar: ${m.participants_summary}`);
             if (m.mvp_name) notesParts.push(`MVP: ${m.mvp_name}`);
             if (m.lineup1 && m.lineup1.length > 0) notesParts.push(`${m.team1_name}: ${m.lineup1.join(", ")}`);
             if (m.lineup2 && m.lineup2.length > 0) notesParts.push(`${m.team2_name}: ${m.lineup2.join(", ")}`);
+            const teamsCol = m.participants_summary ? m.team1_name : `${m.team1_name} vs ${m.team2_name}`;
+            const scoreCol = m.score_summary ?? (m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—");
             return new TableRow({
               children: [
-                makeCell(`${m.match_date}\n${SPORT_LABELS[m.sport] ?? m.sport}`, {
+                makeCell(`${m.match_date}\n${getMatchSportLabel(m)}`, {
                   fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined,
                 }),
-                makeCell(`${m.team1_name} vs ${m.team2_name}`, {
+                makeCell(teamsCol, {
                   bold: true,
                   fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined,
                 }),
-                makeCell(m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—", {
+                makeCell(scoreCol, {
                   bold: true,
                   align: AlignmentType.CENTER,
                   fill: idx % 2 === 1 ? EMERALD_LIGHT_HEX : undefined,
@@ -961,6 +967,16 @@ export function buildSeasonReportDocxDocument(report: SeasonReportPayload): Docu
     styles: {
       default: {
         document: {
+          run: {
+            font: DOCX_FONT,
+          },
+        },
+        heading1: {
+          run: {
+            font: DOCX_FONT,
+          },
+        },
+        heading2: {
           run: {
             font: DOCX_FONT,
           },
@@ -1001,8 +1017,8 @@ async function loadUnicodePdfFonts(): Promise<{ regular: string; bold: string } 
     cachedFontsPromise = (async () => {
       try {
         const [regRes, boldRes] = await Promise.all([
-          fetch("/fonts/DejaVuSans.ttf"),
-          fetch("/fonts/DejaVuSans-Bold.ttf"),
+          fetch("/fonts/TimesNewRoman.ttf"),
+          fetch("/fonts/TimesNewRoman-Bold.ttf"),
         ]);
         if (!regRes.ok || !boldRes.ok) return null;
         const [regBuf, boldBuf] = await Promise.all([regRes.arrayBuffer(), boldRes.arrayBuffer()]);
@@ -1047,10 +1063,10 @@ async function exportSeasonReportPdfVector(
 ) {
   const sections = resolveSections(report.sections);
   const pdf = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
-  pdf.addFileToVFS("DejaVuSans.ttf", fonts.regular);
-  pdf.addFont("DejaVuSans.ttf", "DejaVuSans", "normal");
-  pdf.addFileToVFS("DejaVuSans-Bold.ttf", fonts.bold);
-  pdf.addFont("DejaVuSans-Bold.ttf", "DejaVuSans", "bold");
+  pdf.addFileToVFS("TimesNewRoman.ttf", fonts.regular);
+  pdf.addFont("TimesNewRoman.ttf", "TimesNewRoman", "normal");
+  pdf.addFileToVFS("TimesNewRoman-Bold.ttf", fonts.bold);
+  pdf.addFont("TimesNewRoman-Bold.ttf", "TimesNewRoman", "bold");
 
   const W = pdf.internal.pageSize.getWidth(); // 595.28
   const H = pdf.internal.pageSize.getHeight(); // 841.89
@@ -1081,13 +1097,13 @@ async function exportSeasonReportPdfVector(
   const headerMaxW = W - textX - PAD;
 
   pdf.setTextColor(255, 246, 220); // #FFF6DC
-  pdf.setFont("DejaVuSans", "bold");
+  pdf.setFont("TimesNewRoman", "bold");
   pdf.setFontSize(15);
   const titleLines = pdf.splitTextToSize(nfc(report.title), headerMaxW);
   pdf.text(titleLines[0] ?? nfc(report.title), textX, 34);
 
   pdf.setTextColor(209, 250, 229); // #D1FAE5
-  pdf.setFont("DejaVuSans", "normal");
+  pdf.setFont("TimesNewRoman", "normal");
   pdf.setFontSize(10);
   const subtitleText = nfc(
     `${report.subtitle} · Möwsüm: ${report.season} · ${
@@ -1098,7 +1114,7 @@ async function exportSeasonReportPdfVector(
   pdf.text(subLines[0] ?? subtitleText, textX, 54);
 
   pdf.setTextColor(229, 185, 78); // #E5B94E
-  pdf.setFont("DejaVuSans", "bold");
+  pdf.setFont("TimesNewRoman", "bold");
   pdf.setFontSize(8.5);
   pdf.text(nfc(`Taýýarlanan senesi: ${todayStr}`), textX, 74);
 
@@ -1107,7 +1123,7 @@ async function exportSeasonReportPdfVector(
   const drawSectionTitle = (title: string) => {
     ensureSpace(36);
     pdf.setTextColor(4, 120, 87); // #047857
-    pdf.setFont("DejaVuSans", "bold");
+    pdf.setFont("TimesNewRoman", "bold");
     pdf.setFontSize(12);
     pdf.text(nfc(title), PAD, y);
     y += 5;
@@ -1137,18 +1153,18 @@ async function exportSeasonReportPdfVector(
       pdf.rect(x, y, cardW, cardH, "FD");
 
       pdf.setTextColor(4, 120, 87);
-      pdf.setFont("DejaVuSans", "bold");
+      pdf.setFont("TimesNewRoman", "bold");
       pdf.setFontSize(8.5);
       pdf.text(`${idx + 1}-nji orun`, x + 9, y + 15);
 
       pdf.setTextColor(2, 61, 45);
-      pdf.setFont("DejaVuSans", "bold");
+      pdf.setFont("TimesNewRoman", "bold");
       pdf.setFontSize(11);
       const nameLines = pdf.splitTextToSize(nfc(p.name), cardW - 18);
       pdf.text(nameLines[0] ?? nfc(p.name), x + 9, y + 31);
 
       pdf.setTextColor(55, 65, 81);
-      pdf.setFont("DejaVuSans", "normal");
+      pdf.setFont("TimesNewRoman", "normal");
       pdf.setFontSize(8.5);
       pdf.text(nfc(`${p.points} utuk · Reýting: ${p.rating}`), x + 9, y + 46);
     });
@@ -1174,7 +1190,7 @@ async function exportSeasonReportPdfVector(
       pdf.setFillColor(4, 120, 87);
       pdf.rect(PAD, y, CONTENT_W, rowH, "F");
       pdf.setTextColor(255, 255, 255);
-      pdf.setFont("DejaVuSans", "bold");
+      pdf.setFont("TimesNewRoman", "bold");
       pdf.setFontSize(8);
       let cx = PAD + 5;
       cols.forEach((c) => {
@@ -1228,7 +1244,7 @@ async function exportSeasonReportPdfVector(
         } else {
           pdf.setTextColor(17, 24, 39);
         }
-        pdf.setFont("DejaVuSans", cIdx === 1 || cIdx === 9 ? "bold" : "normal");
+        pdf.setFont("TimesNewRoman", cIdx === 1 || cIdx === 9 ? "bold" : "normal");
         pdf.text(nfc(v), cx, y + 13.5);
         cx += cols[cIdx].w;
       });
@@ -1248,7 +1264,7 @@ async function exportSeasonReportPdfVector(
       pdf.setLineWidth(1);
       pdf.rect(PAD, y, CONTENT_W, 28, "FD");
       pdf.setTextColor(2, 61, 45);
-      pdf.setFont("DejaVuSans", "bold");
+      pdf.setFont("TimesNewRoman", "bold");
       pdf.setFontSize(9.5);
       const champLine = nfc(
         `Çempion: ${report.bracket.champion}${
@@ -1272,7 +1288,7 @@ async function exportSeasonReportPdfVector(
       pdf.setFillColor(2, 61, 45);
       pdf.rect(PAD, y, CONTENT_W, bRowH, "F");
       pdf.setTextColor(255, 255, 255);
-      pdf.setFont("DejaVuSans", "bold");
+      pdf.setFont("TimesNewRoman", "bold");
       pdf.setFontSize(8);
       let cx = PAD + 6;
       bCols.forEach((c) => {
@@ -1319,13 +1335,13 @@ async function exportSeasonReportPdfVector(
       vals.forEach((v, cIdx) => {
         if (cIdx === 4 && m.winner_name) {
           pdf.setTextColor(4, 120, 87);
-          pdf.setFont("DejaVuSans", "bold");
+          pdf.setFont("TimesNewRoman", "bold");
         } else if (cIdx === 0 || cIdx === 2) {
           pdf.setTextColor(2, 61, 45);
-          pdf.setFont("DejaVuSans", "bold");
+          pdf.setFont("TimesNewRoman", "bold");
         } else {
           pdf.setTextColor(17, 24, 39);
-          pdf.setFont("DejaVuSans", "normal");
+          pdf.setFont("TimesNewRoman", "normal");
         }
         pdf.text(nfc(v), cx, y + 13.5);
         cx += bCols[cIdx].w;
@@ -1378,12 +1394,12 @@ async function exportSeasonReportPdfVector(
         pdf.rect(bx, by, boxW, boxH, "FD");
 
         pdf.setTextColor(75, 85, 99);
-        pdf.setFont("DejaVuSans", "normal");
+        pdf.setFont("TimesNewRoman", "normal");
         pdf.setFontSize(8);
         pdf.text(nfc(k.label), bx + 10, by + 16);
 
         pdf.setTextColor(2, 61, 45);
-        pdf.setFont("DejaVuSans", "bold");
+        pdf.setFont("TimesNewRoman", "bold");
         pdf.setFontSize(9.5);
         const vLine = pdf.splitTextToSize(nfc(k.val), boxW - 20)[0] ?? nfc(k.val);
         pdf.text(vLine, bx + 10, by + 33);
@@ -1411,7 +1427,7 @@ async function exportSeasonReportPdfVector(
         pdf.setFillColor(4, 120, 87);
         pdf.rect(PAD, y, CONTENT_W, sRowH, "F");
         pdf.setTextColor(255, 255, 255);
-        pdf.setFont("DejaVuSans", "bold");
+        pdf.setFont("TimesNewRoman", "bold");
         pdf.setFontSize(8.5);
         let cx = PAD + 6;
         sCols.forEach((c) => {
@@ -1453,7 +1469,7 @@ async function exportSeasonReportPdfVector(
         pdf.setFontSize(8.5);
         vals.forEach((v, cIdx) => {
           pdf.setTextColor(cIdx === 3 ? 4 : 17, cIdx === 3 ? 120 : 24, cIdx === 3 ? 87 : 39);
-          pdf.setFont("DejaVuSans", cIdx === 1 || cIdx === 3 ? "bold" : "normal");
+          pdf.setFont("TimesNewRoman", cIdx === 1 || cIdx === 3 ? "bold" : "normal");
           pdf.text(nfc(v), cx, y + 13.5);
           cx += sCols[cIdx].w;
         });
@@ -1467,7 +1483,7 @@ async function exportSeasonReportPdfVector(
       drawSectionTitle("Möwsümiň we oýunlaryň iň gowy oýunçylary");
       report.awards.forEach((a) => {
         const text = nfc(`★ ${a.award_title}: ${a.player_name} (${a.team_name ?? "—"})`);
-        pdf.setFont("DejaVuSans", "bold");
+        pdf.setFont("TimesNewRoman", "bold");
         pdf.setFontSize(9.5);
         const lines = pdf.splitTextToSize(text, CONTENT_W - 12);
         ensureSpace(lines.length * 13 + 6);
@@ -1479,7 +1495,7 @@ async function exportSeasonReportPdfVector(
         const text = nfc(
           `${idx + 1}. ${m.name} (${m.teamName}) — ${SPORT_LABELS[m.sport] ?? m.sport}: ${m.mvpCount} gezek oýnuň MVP-si`,
         );
-        pdf.setFont("DejaVuSans", "normal");
+        pdf.setFont("TimesNewRoman", "normal");
         pdf.setFontSize(9);
         const lines = pdf.splitTextToSize(text, CONTENT_W - 12);
         ensureSpace(lines.length * 12 + 4);
@@ -1495,20 +1511,23 @@ async function exportSeasonReportPdfVector(
   if (sections.matches && report.matches.length > 0) {
     drawSectionTitle("Oýun netijeleri, MVP we Oýunçylaryň pozisiýalary");
     report.matches.slice(0, 50).forEach((m, idx) => {
-      const scoreText = m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "Meýilleşdirilen";
+      const scoreText =
+        m.score_summary ?? (m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "Meýilleşdirilen");
+      const teamsLabel = m.participants_summary ? m.team1_name : `${m.team1_name} vs ${m.team2_name}`;
       const headerStr = nfc(
-        `${m.match_date} · ${SPORT_LABELS[m.sport] ?? m.sport} — ${m.team1_name} vs ${m.team2_name} (${scoreText})`,
+        `${m.match_date} · ${getMatchSportLabel(m)} — ${teamsLabel} (${scoreText})`,
       );
-      pdf.setFont("DejaVuSans", "bold");
+      pdf.setFont("TimesNewRoman", "bold");
       pdf.setFontSize(9);
       const headerLines = pdf.splitTextToSize(headerStr, CONTENT_W - 16);
 
       const extraParts: string[] = [];
+      if (m.participants_summary) extraParts.push(`Gatnaşyjylar: ${m.participants_summary}`);
       if (m.mvp_name) extraParts.push(`Iň gowy oýunçy: ${m.mvp_name}`);
       if (m.lineup1?.length) extraParts.push(`${m.team1_name}: ${m.lineup1.join(", ")}`);
       if (m.lineup2?.length) extraParts.push(`${m.team2_name}: ${m.lineup2.join(", ")}`);
 
-      pdf.setFont("DejaVuSans", "normal");
+      pdf.setFont("TimesNewRoman", "normal");
       pdf.setFontSize(8);
       const extraLines = extraParts.flatMap((p) => pdf.splitTextToSize(nfc(p), CONTENT_W - 16));
 
@@ -1526,14 +1545,14 @@ async function exportSeasonReportPdfVector(
 
       let cy = y + 14;
       pdf.setTextColor(4, 120, 87);
-      pdf.setFont("DejaVuSans", "bold");
+      pdf.setFont("TimesNewRoman", "bold");
       pdf.setFontSize(9);
       pdf.text(headerLines, PAD + 8, cy);
       cy += headerLines.length * 12;
 
       if (extraLines.length > 0) {
         pdf.setTextColor(75, 85, 99);
-        pdf.setFont("DejaVuSans", "normal");
+        pdf.setFont("TimesNewRoman", "normal");
         pdf.setFontSize(8);
         pdf.text(extraLines, PAD + 8, cy + 2);
       }
@@ -1547,7 +1566,7 @@ async function exportSeasonReportPdfVector(
   for (let i = 1; i <= totalPages; i++) {
     pdf.setPage(i);
     pdf.setTextColor(107, 114, 128);
-    pdf.setFont("DejaVuSans", "normal");
+    pdf.setFont("TimesNewRoman", "normal");
     pdf.setFontSize(8.5);
     pdf.text(nfc(`"Sport" ulgamy · Sahypa ${i} / ${totalPages}`), PAD, H - 18);
   }
@@ -1608,10 +1627,10 @@ async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, 
   }
   const textX = logoImg ? PAD + 124 : PAD;
   ctx.fillStyle = "#FFF6DC";
-  ctx.font = "700 34px 'DejaVu Sans', 'Plus Jakarta Sans', system-ui, sans-serif";
+  ctx.font = "700 34px 'Times New Roman', 'Liberation Serif', Georgia, serif";
   ctx.fillText(nfc(report.title), textX, 68);
   ctx.fillStyle = "#D1FAE5";
-  ctx.font = "500 20px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+  ctx.font = "500 20px 'Times New Roman', 'Liberation Serif', Georgia, serif";
   ctx.fillText(
     nfc(
       `${report.subtitle} · Möwsüm: ${report.season} · ${
@@ -1622,7 +1641,7 @@ async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, 
     104,
   );
   ctx.fillStyle = "#E5B94E";
-  ctx.font = "600 16px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+  ctx.font = "600 16px 'Times New Roman', 'Liberation Serif', Georgia, serif";
   ctx.fillText(`Taýýarlanan senesi: ${todayStr}`, textX, 134);
 
   y = 204;
@@ -1630,7 +1649,7 @@ async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, 
   const drawSectionTitle = (title: string) => {
     ensureSpace(64);
     ctx.fillStyle = "#047857";
-    ctx.font = "700 24px 'DejaVu Sans', 'Plus Jakarta Sans', system-ui, sans-serif";
+    ctx.font = "700 24px 'Times New Roman', 'Liberation Serif', Georgia, serif";
     ctx.fillText(nfc(title), PAD, y);
     y += 10;
     ctx.fillStyle = "#D1FAE5";
@@ -1643,7 +1662,7 @@ async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, 
     report.standings.forEach((r, idx) => {
       ensureSpace(36);
       ctx.fillStyle = "#111827";
-      ctx.font = "500 16px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+      ctx.font = "500 16px 'Times New Roman', 'Liberation Serif', Georgia, serif";
       ctx.fillText(
         nfc(
           `${idx + 1}. ${r.name} — ${r.points} utuk (O: ${r.played}, Ý: ${r.wins}, F:G ${r.pointsFor}:${r.pointsAgainst}, Tap: ${formatDiff(r.diff)}, Ý%: ${r.winRate}%, Reýting: ${r.rating})`,
@@ -1661,14 +1680,14 @@ async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, 
     if (report.bracket.champion) {
       ensureSpace(34);
       ctx.fillStyle = "#023D2D";
-      ctx.font = "700 18px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+      ctx.font = "700 18px 'Times New Roman', 'Liberation Serif', Georgia, serif";
       ctx.fillText(nfc(`Çempion: ${report.bracket.champion}`), PAD, y);
       y += 30;
     }
     report.bracket.matches.forEach((m) => {
       ensureSpace(32);
       ctx.fillStyle = "#111827";
-      ctx.font = "500 16px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+      ctx.font = "500 16px 'Times New Roman', 'Liberation Serif', Georgia, serif";
       const score = m.status === "completed" ? `${m.score1 ?? 0}:${m.score2 ?? 0}` : "—";
       ctx.fillText(
         nfc(`${m.roundLabel}: ${m.team1_name} vs ${m.team2_name} (${score})${m.winner_name ? ` → Ýeňiji: ${m.winner_name}` : ""}`),
@@ -1685,7 +1704,7 @@ async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, 
     report.topScorers.slice(0, 15).forEach((s, idx) => {
       ensureSpace(32);
       ctx.fillStyle = "#111827";
-      ctx.font = "500 16px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+      ctx.font = "500 16px 'Times New Roman', 'Liberation Serif', Georgia, serif";
       ctx.fillText(nfc(`${idx + 1}. ${s.name} (${s.team}) — ${s.goals} gol`), PAD, y);
       y += 26;
     });
@@ -1694,7 +1713,7 @@ async function exportSeasonReportPdfCanvasFallback(report: SeasonReportPayload, 
   pages.forEach((p, idx) => {
     const pctx = p.getContext("2d")!;
     pctx.fillStyle = "#6B7280";
-    pctx.font = "500 14px 'DejaVu Sans', 'DM Sans', system-ui, sans-serif";
+    pctx.font = "500 14px 'Times New Roman', 'Liberation Serif', Georgia, serif";
     pctx.fillText(`"Sport" ulgamy · Sahypa ${idx + 1} / ${pages.length}`, PAD, H - 30);
   });
 

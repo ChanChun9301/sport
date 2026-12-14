@@ -36,16 +36,21 @@ import {
 import { toast } from "sonner";
 import { Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { isValidUsername, normalizeUsername } from "@/lib/username";
+import { INSTITUT_DEPARTMENTS, INSTITUT_FACULTIES } from "@/lib/sports";
+import { SortableHead, sortRows, toggleSort, type SortState } from "@/components/ui/sortable-head";
 
 type ProfileRow = {
   id: string;
   full_name: string;
   username: string;
   faculty?: string | null;
+  department?: string | null;
+  team_name?: string | null;
   created_at: string;
 };
 
 type AssignableRole = "admin" | "coach" | "player";
+type UserSortKey = "username" | "full_name" | "faculty" | "role" | "created_at";
 
 const ROLE_LABEL: Record<AppRole, string> = {
   admin: "Admin",
@@ -60,17 +65,26 @@ function UsersPage() {
 
   const [profiles, setProfiles] = useState<ProfileRow[]>([]);
   const [roles, setRoles] = useState<Record<string, AssignableRole>>({});
+  const [teams, setTeams] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | AssignableRole>("all");
-  const [sortBy, setSortBy] = useState<"newest" | "name_asc" | "name_desc" | "username_asc">("newest");
+  const [tableSort, setTableSort] = useState<SortState<UserSortKey> | null>({
+    key: "created_at",
+    dir: "desc",
+  });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string[] | null>(null);
 
   const [open, setOpen] = useState(false);
   const [fUsername, setFUsername] = useState("");
   const [fName, setFName] = useState("");
-  const [fFaculty, setFFaculty] = useState("");
+  const [fFacultySelect, setFFacultySelect] = useState("_none");
+  const [fFacultyCustom, setFFacultyCustom] = useState("");
+  const [fTeamSelect, setFTeamSelect] = useState("_none");
+  const [fTeamCustom, setFTeamCustom] = useState("");
+  const [fDepartmentSelect, setFDepartmentSelect] = useState("_none");
+  const [fDepartmentCustom, setFDepartmentCustom] = useState("");
   const [fPassword, setFPassword] = useState("");
   const [fRole, setFRole] = useState<AssignableRole>("player");
   const [creating, setCreating] = useState(false);
@@ -83,11 +97,13 @@ function UsersPage() {
 
   async function load() {
     setLoading(true);
-    const [{ data: profs }, { data: rs }] = await Promise.all([
+    const [{ data: profs }, { data: rs }, { data: ts }] = await Promise.all([
       db.from("profiles").select("*").order("created_at", { ascending: false }),
       db.from("user_roles").select("user_id, role"),
+      db.from("teams").select("id,name").order("name", { ascending: true }),
     ]);
     setProfiles((profs ?? []) as ProfileRow[]);
+    setTeams((ts ?? []) as Array<{ id: string; name: string }>);
     const map: Record<string, AssignableRole> = {};
     (rs ?? []).forEach((r: any) => {
       const cur = map[r.user_id];
@@ -143,12 +159,33 @@ function UsersPage() {
     if (!fName.trim()) return toast.error("Ady we familiýasyny giriziň");
     if (fPassword.length < 6) return toast.error("Parol iň azyndan 6 simwol");
 
+    const facultyVal =
+      fFacultySelect === "_none"
+        ? ""
+        : fFacultySelect === "_custom"
+          ? fFacultyCustom.trim()
+          : fFacultySelect;
+    const teamVal =
+      fTeamSelect === "_none"
+        ? ""
+        : fTeamSelect === "_custom"
+          ? fTeamCustom.trim()
+          : fTeamSelect;
+    const deptVal =
+      fDepartmentSelect === "_none"
+        ? ""
+        : fDepartmentSelect === "_custom"
+          ? fDepartmentCustom.trim()
+          : fDepartmentSelect;
+
     setCreating(true);
     try {
       await adminCreateUser({
         username: u,
         full_name: fName.trim(),
-        faculty: fFaculty.trim() || null,
+        faculty: facultyVal || null,
+        team_name: teamVal || null,
+        department: deptVal || null,
         password: fPassword,
         role: fRole,
       });
@@ -156,7 +193,12 @@ function UsersPage() {
       setOpen(false);
       setFUsername("");
       setFName("");
-      setFFaculty("");
+      setFFacultySelect("_none");
+      setFFacultyCustom("");
+      setFTeamSelect("_none");
+      setFTeamCustom("");
+      setFDepartmentSelect("_none");
+      setFDepartmentCustom("");
       setFPassword("");
       setFRole("player");
       load();
@@ -167,6 +209,17 @@ function UsersPage() {
     }
   }
 
+  const quickSortVal =
+    tableSort?.key === "created_at" && tableSort.dir === "desc"
+      ? "newest"
+      : tableSort?.key === "full_name" && tableSort.dir === "asc"
+        ? "name_asc"
+        : tableSort?.key === "full_name" && tableSort.dir === "desc"
+          ? "name_desc"
+          : tableSort?.key === "username" && tableSort.dir === "asc"
+            ? "username_asc"
+            : "custom";
+
   const visibleProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = profiles.filter((p) => {
@@ -176,19 +229,28 @@ function UsersPage() {
         const match =
           p.username.toLowerCase().includes(q) ||
           (p.full_name ?? "").toLowerCase().includes(q) ||
-          (p.faculty ?? "").toLowerCase().includes(q);
+          (p.faculty ?? "").toLowerCase().includes(q) ||
+          (p.team_name ?? "").toLowerCase().includes(q) ||
+          (p.department ?? "").toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-    if (sortBy === "newest") return list;
-    return [...list].sort((a, b) => {
-      if (sortBy === "name_asc") return (a.full_name || a.username).localeCompare(b.full_name || b.username, "tk", { sensitivity: "base" });
-      if (sortBy === "name_desc") return (b.full_name || b.username).localeCompare(a.full_name || a.username, "tk", { sensitivity: "base" });
-      if (sortBy === "username_asc") return a.username.localeCompare(b.username, "tk", { sensitivity: "base" });
-      return 0;
+    return sortRows(list, tableSort, (p, key) => {
+      switch (key) {
+        case "username":
+          return p.username;
+        case "full_name":
+          return p.full_name || p.username;
+        case "faculty":
+          return [p.faculty, p.team_name, p.department].filter(Boolean).join(" ");
+        case "role":
+          return ROLE_LABEL[roles[p.id] ?? "player"];
+        case "created_at":
+          return p.created_at;
+      }
     });
-  }, [profiles, roles, search, roleFilter, sortBy]);
+  }, [profiles, roles, search, roleFilter, tableSort]);
 
   if (role !== "admin") return null;
 
@@ -211,64 +273,137 @@ function UsersPage() {
               <Plus className="size-4" /> Täze ulanyjy
             </Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Täze ulanyjy döret</DialogTitle>
             </DialogHeader>
             <form onSubmit={handleCreate} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="cu-username">Ulanyjy ady</Label>
-                <Input
-                  id="cu-username"
-                  value={fUsername}
-                  onChange={(e) => setFUsername(e.target.value)}
-                  placeholder="amanow"
-                  required
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="cu-username">Ulanyjy ady</Label>
+                  <Input
+                    id="cu-username"
+                    value={fUsername}
+                    onChange={(e) => setFUsername(e.target.value)}
+                    placeholder="amanow"
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="cu-name">Ady we familiýasy</Label>
+                  <Input
+                    id="cu-name"
+                    value={fName}
+                    onChange={(e) => setFName(e.target.value)}
+                    placeholder="Aman Amanow"
+                    required
+                  />
+                </div>
               </div>
-              <div className="space-y-2">
-                <Label htmlFor="cu-name">Ady we familiýasy</Label>
-                <Input
-                  id="cu-name"
-                  value={fName}
-                  onChange={(e) => setFName(e.target.value)}
-                  placeholder="Aman Amanow"
-                  required
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label>Fakultet</Label>
+                  <Select value={fFacultySelect} onValueChange={setFFacultySelect}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Saýlaň" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                      {INSTITUT_FACULTIES.map((f) => (
+                        <SelectItem key={f} value={f}>
+                          {f}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="_custom">Başga (özüm ýazjak)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {fFacultySelect === "_custom" && (
+                    <Input
+                      value={fFacultyCustom}
+                      onChange={(e) => setFFacultyCustom(e.target.value)}
+                      placeholder="Fakultetiň ady"
+                    />
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label>Topar / Komanda</Label>
+                  <Select value={fTeamSelect} onValueChange={setFTeamSelect}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Saýlaň" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                      {teams.map((t) => (
+                        <SelectItem key={t.id} value={t.name}>
+                          {t.name}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="_custom">Başga topar</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {fTeamSelect === "_custom" && (
+                    <Input
+                      value={fTeamCustom}
+                      onChange={(e) => setFTeamCustom(e.target.value)}
+                      placeholder="Toparyň ady"
+                    />
+                  )}
+                </div>
               </div>
-              <div className="space-y-2">
-                <Label htmlFor="cu-faculty">Fakultet / Bölüm (islege görä)</Label>
-                <Input
-                  id="cu-faculty"
-                  value={fFaculty}
-                  onChange={(e) => setFFaculty(e.target.value)}
-                  placeholder="Sanly tehnologiýalar fakulteti"
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="cu-password">Parol</Label>
-                <Input
-                  id="cu-password"
-                  type="password"
-                  value={fPassword}
-                  onChange={(e) => setFPassword(e.target.value)}
-                  placeholder="Iň azyndan 6 simwol"
-                  minLength={6}
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>Rol</Label>
-                <Select value={fRole} onValueChange={(v) => setFRole(v as AssignableRole)}>
+
+              <div className="space-y-1.5">
+                <Label>Bölüm</Label>
+                <Select value={fDepartmentSelect} onValueChange={setFDepartmentSelect}>
                   <SelectTrigger>
-                    <SelectValue />
+                    <SelectValue placeholder="Saýlaň" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="admin">Admin</SelectItem>
-                    <SelectItem value="coach">Mugallym (Trener)</SelectItem>
-                    <SelectItem value="player">Oýunçy</SelectItem>
+                    <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                    {INSTITUT_DEPARTMENTS.map((d) => (
+                      <SelectItem key={d} value={d}>
+                        {d}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="_custom">Başga bölüm</SelectItem>
                   </SelectContent>
                 </Select>
+                {fDepartmentSelect === "_custom" && (
+                  <Input
+                    value={fDepartmentCustom}
+                    onChange={(e) => setFDepartmentCustom(e.target.value)}
+                    placeholder="Bölümiň ady"
+                  />
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="cu-password">Parol</Label>
+                  <Input
+                    id="cu-password"
+                    type="password"
+                    value={fPassword}
+                    onChange={(e) => setFPassword(e.target.value)}
+                    placeholder="Iň azyndan 6 simwol"
+                    minLength={6}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Rol</Label>
+                  <Select value={fRole} onValueChange={(v) => setFRole(v as AssignableRole)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="admin">Admin</SelectItem>
+                      <SelectItem value="coach">Mugallym (Trener)</SelectItem>
+                      <SelectItem value="player">Oýunçy</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => setOpen(false)}>
@@ -290,7 +425,7 @@ function UsersPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Ulanyjy ýa-da fakultet gözle..."
+            placeholder="Ulanyjy, fakultet ýa-da topar gözle..."
             className="pl-9 h-9"
           />
         </div>
@@ -305,7 +440,15 @@ function UsersPage() {
             <SelectItem value="player">Oýunçy</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={sortBy} onValueChange={(v) => setSortBy(v as any)}>
+        <Select
+          value={quickSortVal}
+          onValueChange={(v) => {
+            if (v === "newest") setTableSort({ key: "created_at", dir: "desc" });
+            else if (v === "name_asc") setTableSort({ key: "full_name", dir: "asc" });
+            else if (v === "name_desc") setTableSort({ key: "full_name", dir: "desc" });
+            else if (v === "username_asc") setTableSort({ key: "username", dir: "asc" });
+          }}
+        >
           <SelectTrigger className="w-48 h-9 text-xs">
             <SelectValue placeholder="Tertiple" />
           </SelectTrigger>
@@ -314,6 +457,7 @@ function UsersPage() {
             <SelectItem value="name_asc">A–Z (Ady we familiýasy)</SelectItem>
             <SelectItem value="name_desc">Z–A (Ady we familiýasy)</SelectItem>
             <SelectItem value="username_asc">A–Z (@ulanyjy)</SelectItem>
+            {quickSortVal === "custom" && <SelectItem value="custom">Sütün tertibi</SelectItem>}
           </SelectContent>
         </Select>
       </div>
@@ -355,11 +499,36 @@ function UsersPage() {
                     aria-label="Ählisini saýla"
                   />
                 </TableHead>
-                <TableHead>Ulanyjy ady</TableHead>
-                <TableHead>Ady we familiýasy</TableHead>
-                <TableHead>Fakultet</TableHead>
-                <TableHead>Rol</TableHead>
-                <TableHead>Hasaba alnan</TableHead>
+                <SortableHead
+                  label="Ulanyjy ady"
+                  sortKey="username"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Ady we familiýasy"
+                  sortKey="full_name"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Fakultet / Topar / Bölüm"
+                  sortKey="faculty"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Rol"
+                  sortKey="role"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k))}
+                />
+                <SortableHead
+                  label="Hasaba alnan"
+                  sortKey="created_at"
+                  sort={tableSort}
+                  onSort={(k) => setTableSort((p) => toggleSort(p, k, "desc"))}
+                />
                 <TableHead className="w-52">Roluny üýtget</TableHead>
                 <TableHead className="w-28" />
               </TableRow>
@@ -373,85 +542,89 @@ function UsersPage() {
                 </TableRow>
               ) : (
                 visibleProfiles.map((p) => {
-                const r = roles[p.id] ?? "player";
-                const isSelf = currentUser?.id === p.id;
-                return (
-                  <TableRow key={p.id}>
-                    <TableCell>
-                      <Checkbox
-                        disabled={isSelf}
-                        checked={selectedIds.includes(p.id)}
-                        onCheckedChange={(chk) =>
-                          setSelectedIds((prev) =>
-                            chk ? [...prev, p.id] : prev.filter((x) => x !== p.id),
-                          )
-                        }
-                        aria-label={`${p.username} saýla`}
-                      />
-                    </TableCell>
-                    <TableCell className="font-mono text-sm">@{p.username}</TableCell>
-                    <TableCell className="font-medium">
-                      <Link to={`/users/${p.id}`} className="hover:underline">
-                        {p.full_name || "—"}
-                      </Link>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{p.faculty || "—"}</TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          r === "admin"
-                            ? "default"
-                            : r === "coach"
-                              ? "secondary"
-                              : "outline"
-                        }
-                      >
-                        {ROLE_LABEL[r]}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground text-xs">
-                      {new Date(p.created_at).toLocaleDateString("tk")}
-                    </TableCell>
-                    <TableCell>
-                      <Select
-                        value={r}
-                        disabled={isSelf}
-                        onValueChange={(v) => changeRole(p.id, v as AssignableRole)}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="admin">Admin</SelectItem>
-                          <SelectItem value="coach">Mugallym (Trener)</SelectItem>
-                          <SelectItem value="player">Oýunçy</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-1">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          title="Üýtget"
-                          onClick={() => setEditing(p)}
-                        >
-                          <Pencil className="size-4" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
+                  const r = roles[p.id] ?? "player";
+                  const isSelf = currentUser?.id === p.id;
+                  const metaLine = [p.faculty, p.team_name, p.department].filter(Boolean).join(" · ");
+                  return (
+                    <TableRow key={p.id}>
+                      <TableCell>
+                        <Checkbox
                           disabled={isSelf}
-                          onClick={() => setConfirmDelete([p.id])}
-                          title="Poz"
+                          checked={selectedIds.includes(p.id)}
+                          onCheckedChange={(chk) =>
+                            setSelectedIds((prev) =>
+                              chk ? [...prev, p.id] : prev.filter((x) => x !== p.id),
+                            )
+                          }
+                          aria-label={`${p.username} saýla`}
+                        />
+                      </TableCell>
+                      <TableCell className="font-mono text-sm">@{p.username}</TableCell>
+                      <TableCell className="font-medium">
+                        <Link to={`/users/${p.id}`} className="hover:underline">
+                          {p.full_name || "—"}
+                        </Link>
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground max-w-64">
+                        {metaLine || "—"}
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={
+                            r === "admin"
+                              ? "default"
+                              : r === "coach"
+                                ? "secondary"
+                                : "outline"
+                          }
                         >
-                          <Trash2 className="size-4 text-destructive" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              }))}
+                          {ROLE_LABEL[r]}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-muted-foreground text-xs">
+                        {new Date(p.created_at).toLocaleDateString("tk")}
+                      </TableCell>
+                      <TableCell>
+                        <Select
+                          value={r}
+                          disabled={isSelf}
+                          onValueChange={(v) => changeRole(p.id, v as AssignableRole)}
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="admin">Admin</SelectItem>
+                            <SelectItem value="coach">Mugallym (Trener)</SelectItem>
+                            <SelectItem value="player">Oýunçy</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            title="Üýtget"
+                            onClick={() => setEditing(p)}
+                          >
+                            <Pencil className="size-4" />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            disabled={isSelf}
+                            onClick={() => setConfirmDelete([p.id])}
+                            title="Poz"
+                          >
+                            <Trash2 className="size-4 text-destructive" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
             </TableBody>
           </Table>
         )}
@@ -461,6 +634,7 @@ function UsersPage() {
         {editing && (
           <EditUserDialog
             profile={editing}
+            teams={teams}
             currentRole={roles[editing.id] ?? "player"}
             isSelf={editing.id === currentUser?.id}
             onSaved={() => {
@@ -486,17 +660,40 @@ function UsersPage() {
 
 function EditUserDialog({
   profile,
+  teams,
   currentRole,
   isSelf,
   onSaved,
 }: {
   profile: ProfileRow;
+  teams: Array<{ id: string; name: string }>;
   currentRole: AssignableRole;
   isSelf: boolean;
   onSaved: () => void;
 }) {
+  const facInit = (profile.faculty ?? "").trim();
+  const depInit = (profile.department ?? "").trim();
+  const teamInit = (profile.team_name ?? "").trim();
+
   const [fullName, setFullName] = useState(profile.full_name ?? "");
-  const [faculty, setFaculty] = useState(profile.faculty ?? "");
+  const [facultySelect, setFacultySelect] = useState(
+    !facInit ? "_none" : (INSTITUT_FACULTIES as readonly string[]).includes(facInit) ? facInit : "_custom",
+  );
+  const [facultyCustom, setFacultyCustom] = useState(
+    facInit && !(INSTITUT_FACULTIES as readonly string[]).includes(facInit) ? facInit : "",
+  );
+  const [teamSelect, setTeamSelect] = useState(
+    !teamInit ? "_none" : teams.some((t) => t.name === teamInit) ? teamInit : "_custom",
+  );
+  const [teamCustom, setTeamCustom] = useState(
+    teamInit && !teams.some((t) => t.name === teamInit) ? teamInit : "",
+  );
+  const [departmentSelect, setDepartmentSelect] = useState(
+    !depInit ? "_none" : (INSTITUT_DEPARTMENTS as readonly string[]).includes(depInit) ? depInit : "_custom",
+  );
+  const [departmentCustom, setDepartmentCustom] = useState(
+    depInit && !(INSTITUT_DEPARTMENTS as readonly string[]).includes(depInit) ? depInit : "",
+  );
   const [roleVal, setRoleVal] = useState<AssignableRole>(currentRole);
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
@@ -505,11 +702,33 @@ function EditUserDialog({
     e.preventDefault();
     if (!fullName.trim()) return toast.error("Ady hökmany");
     if (password && password.length < 6) return toast.error("Parol iň azyndan 6 simwol bolmaly");
+
+    const facultyVal =
+      facultySelect === "_none"
+        ? ""
+        : facultySelect === "_custom"
+          ? facultyCustom.trim()
+          : facultySelect;
+    const teamVal =
+      teamSelect === "_none"
+        ? ""
+        : teamSelect === "_custom"
+          ? teamCustom.trim()
+          : teamSelect;
+    const deptVal =
+      departmentSelect === "_none"
+        ? ""
+        : departmentSelect === "_custom"
+          ? departmentCustom.trim()
+          : departmentSelect;
+
     setSaving(true);
     try {
       await adminUpdateUser(profile.id, {
         full_name: fullName.trim(),
-        faculty: faculty.trim() || null,
+        faculty: facultyVal || null,
+        team_name: teamVal || null,
+        department: deptVal || null,
         role: isSelf ? undefined : roleVal,
         password: password.trim() || undefined,
       });
@@ -523,7 +742,7 @@ function EditUserDialog({
   }
 
   return (
-    <DialogContent>
+    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Ulanyjyny üýtget — @{profile.username}</DialogTitle>
       </DialogHeader>
@@ -532,9 +751,79 @@ function EditUserDialog({
           <Label>Ady we familiýasy *</Label>
           <Input value={fullName} onChange={(e) => setFullName(e.target.value)} required />
         </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label>Fakultet</Label>
+            <Select value={facultySelect} onValueChange={setFacultySelect}>
+              <SelectTrigger>
+                <SelectValue placeholder="Saýlaň" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                {INSTITUT_FACULTIES.map((f) => (
+                  <SelectItem key={f} value={f}>
+                    {f}
+                  </SelectItem>
+                ))}
+                <SelectItem value="_custom">Başga (özüm ýazjak)</SelectItem>
+              </SelectContent>
+            </Select>
+            {facultySelect === "_custom" && (
+              <Input
+                value={facultyCustom}
+                onChange={(e) => setFacultyCustom(e.target.value)}
+                placeholder="Fakultetiň ady"
+              />
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <Label>Topar / Komanda</Label>
+            <Select value={teamSelect} onValueChange={setTeamSelect}>
+              <SelectTrigger>
+                <SelectValue placeholder="Saýlaň" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="_none">Saýlanmadyk</SelectItem>
+                {teams.map((t) => (
+                  <SelectItem key={t.id} value={t.name}>
+                    {t.name}
+                  </SelectItem>
+                ))}
+                <SelectItem value="_custom">Başga topar</SelectItem>
+              </SelectContent>
+            </Select>
+            {teamSelect === "_custom" && (
+              <Input
+                value={teamCustom}
+                onChange={(e) => setTeamCustom(e.target.value)}
+                placeholder="Toparyň ady"
+              />
+            )}
+          </div>
+        </div>
         <div className="space-y-1.5">
-          <Label>Fakultet / Bölüm</Label>
-          <Input value={faculty} onChange={(e) => setFaculty(e.target.value)} />
+          <Label>Bölüm</Label>
+          <Select value={departmentSelect} onValueChange={setDepartmentSelect}>
+            <SelectTrigger>
+              <SelectValue placeholder="Saýlaň" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="_none">Saýlanmadyk</SelectItem>
+              {INSTITUT_DEPARTMENTS.map((d) => (
+                <SelectItem key={d} value={d}>
+                  {d}
+                </SelectItem>
+              ))}
+              <SelectItem value="_custom">Başga bölüm</SelectItem>
+            </SelectContent>
+          </Select>
+          {departmentSelect === "_custom" && (
+            <Input
+              value={departmentCustom}
+              onChange={(e) => setDepartmentCustom(e.target.value)}
+              placeholder="Bölümiň ady"
+            />
+          )}
         </div>
         {!isSelf && (
           <div className="space-y-1.5">

@@ -1,9 +1,11 @@
 import { Link, useParams } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/db";
 import { useAuth } from "@/lib/auth-context";
-import { DEFAULT_SEASONS, SPORT_LABELS } from "@/lib/sports";
+import { SPORT_LABELS } from "@/lib/sports";
+import { useSeasons } from "@/lib/use-seasons";
 import { PlayerFormDialog } from "@/routes/_app/teams";
+import { SortableHead, sortRows, toggleSort, type SortState } from "@/components/ui/sortable-head";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
@@ -30,15 +32,22 @@ import {
   UserCheck,
 } from "lucide-react";
 
+type PlayerMatchSortKey = "season" | "match_date" | "opponent" | "score" | "status";
+
 function PlayerProfile() {
   const { id } = useParams();
   const { role } = useAuth();
+  const { currentSeason } = useSeasons();
   const [player, setPlayer] = useState<any>(null);
   const [kind, setKind] = useState<"team" | "individual" | null>(null);
   const [team, setTeam] = useState<any>(null);
   const [allTeams, setAllTeams] = useState<any[]>([]);
   const [matches, setMatches] = useState<any[]>([]);
   const [nameLookup, setNameLookup] = useState<Record<string, string>>({});
+  const [matchSort, setMatchSort] = useState<SortState<PlayerMatchSortKey> | null>({
+    key: "match_date",
+    dir: "desc",
+  });
   const [editOpen, setEditOpen] = useState(false);
 
   const canManage = role === "admin" || role === "coach";
@@ -118,6 +127,36 @@ function PlayerProfile() {
   const displayRating = (player.rating ?? 1000) + wins * 15 - losses * 6;
   const isFormer = kind === "team" && player.status === "former";
 
+  const getOpponentLabel = (m: any) => {
+    if (kind === "team") {
+      if (m.team1_id === player?.team_id) {
+        return nameLookup[m.team2_id] ?? m.details?.custom_team2_name ?? "—";
+      }
+      return nameLookup[m.team1_id] ?? m.details?.custom_team1_name ?? "—";
+    }
+    const oppId = m.player1_id === id ? m.player2_id : m.player1_id;
+    return nameLookup[oppId] ?? "—";
+  };
+
+  const sortedMatches = useMemo(
+    () =>
+      sortRows(matches, matchSort, (m: any, key) => {
+        switch (key) {
+          case "season":
+            return m.season ?? currentSeason;
+          case "match_date":
+            return m.match_date ?? "";
+          case "opponent":
+            return getOpponentLabel(m);
+          case "score":
+            return m.status === "completed" ? (m.score1 ?? 0) - (m.score2 ?? 0) : -9999;
+          case "status":
+            return m.status;
+        }
+      }),
+    [matches, matchSort, currentSeason, nameLookup, kind, player?.team_id, id],
+  );
+
   async function toggleStatus() {
     if (!player || kind !== "team") return;
     const next = isFormer ? "active" : "former";
@@ -125,7 +164,7 @@ function PlayerProfile() {
       .from("team_players")
       .update({
         status: next,
-        left_season: next === "former" ? player.left_season || DEFAULT_SEASONS[0] : null,
+        left_season: next === "former" ? player.left_season || currentSeason : null,
       })
       .eq("id", player.id);
     if (error) return toast.error(error.message);
@@ -285,28 +324,53 @@ function PlayerProfile() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Möwsüm</TableHead>
-                  <TableHead>Sene</TableHead>
-                  <TableHead>Garşydaş</TableHead>
-                  <TableHead>Hasap</TableHead>
-                  <TableHead>Ýagdaý</TableHead>
+                  <SortableHead
+                    label="Möwsüm"
+                    sortKey="season"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k, "desc"))}
+                  />
+                  <SortableHead
+                    label="Sene"
+                    sortKey="match_date"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k, "desc"))}
+                  />
+                  <SortableHead
+                    label="Garşydaş"
+                    sortKey="opponent"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k))}
+                  />
+                  <SortableHead
+                    label="Hasap"
+                    sortKey="score"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k, "desc"))}
+                  />
+                  <SortableHead
+                    label="Ýagdaý"
+                    sortKey="status"
+                    sort={matchSort}
+                    onSort={(k) => setMatchSort((p) => toggleSort(p, k))}
+                  />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {matches.map((m: any) => {
-                  const oppId =
-                    kind === "team"
-                      ? m.team1_id === player.team_id
-                        ? m.team2_id
-                        : m.team1_id
-                      : m.player1_id === id
-                        ? m.player2_id
-                        : m.player1_id;
+                {sortedMatches.map((m: any) => {
+                  const isHoliday = m.details?.stage === "holiday";
                   return (
                     <TableRow key={m.id}>
-                      <TableCell className="font-mono text-xs">{m.season ?? "2025/2026"}</TableCell>
+                      <TableCell className="font-mono text-xs">{m.season ?? currentSeason}</TableCell>
                       <TableCell className="font-mono">{m.match_date}</TableCell>
-                      <TableCell>{nameLookup[oppId] ?? "—"}</TableCell>
+                      <TableCell>
+                        <div>{getOpponentLabel(m)}</div>
+                        {isHoliday && (
+                          <span className="inline-block mt-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                            {m.details?.holiday_name || "Baýramçylyk oýny"}
+                          </span>
+                        )}
+                      </TableCell>
                       <TableCell className="font-semibold tabular-nums">
                         {m.status === "completed" ? `${m.score1 ?? 0} : ${m.score2 ?? 0}` : "—"}
                       </TableCell>

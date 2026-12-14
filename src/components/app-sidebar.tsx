@@ -8,6 +8,7 @@ import {
   Users,
   UserCircle,
   CalendarDays,
+  CalendarRange,
   Trophy,
   BarChart3,
   Settings,
@@ -28,6 +29,7 @@ import {
   X,
   PanelLeftClose,
   PanelLeftOpen,
+  PartyPopper,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +44,8 @@ const navMain = [
   { to: "/announcements", label: "Bildirişler", icon: Megaphone, adminOnly: false, hideForGuest: false },
   { to: "/suggestions", label: "Teklipler", icon: MessageSquarePlus, adminOnly: false, hideForGuest: true },
   { to: "/media", label: "Surat we wideo", icon: Image, adminOnly: false, hideForGuest: false },
+  { to: "/seasons", label: "Möwsümler", icon: CalendarRange, adminOnly: false, hideForGuest: false },
+  { to: "/holidays", label: "Baýramçylyklar", icon: PartyPopper, adminOnly: false, hideForGuest: false },
   { to: "/venues", label: "Meýdançalar", icon: MapPin, adminOnly: false, hideForGuest: false },
   { to: "/profile", label: "Meniň profilim", icon: UserCog, adminOnly: false, hideForGuest: true },
   { to: "/users", label: "Ulanyjylar", icon: Shield, adminOnly: true, hideForGuest: true },

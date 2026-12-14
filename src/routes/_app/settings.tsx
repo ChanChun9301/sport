@@ -1,16 +1,19 @@
-import { Navigate } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { db } from "@/lib/db";
+import { apiFetch } from "@/lib/session-token";
 import { useAuth } from "@/lib/auth-context";
+import { useSeasons } from "@/lib/use-seasons";
 import { uploadMedia } from "@/lib/media-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { Settings as SettingsIcon, Building2, Trophy } from "lucide-react";
+import { Settings as SettingsIcon, Building2, Trophy, CalendarRange } from "lucide-react";
 
 type Settings = {
   id?: string;
@@ -41,6 +44,7 @@ const DEFAULTS: Settings = {
 
 function SettingsPage() {
   const { role, loading: authLoading } = useAuth();
+  const { seasonNames } = useSeasons();
   const [s, setS] = useState<Settings>(DEFAULTS);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -97,6 +101,13 @@ function SettingsPage() {
         league_rules: s.league_rules,
       })
       .eq("id", s.id);
+    if (!error && s.season) {
+      await apiFetch("/api/db/seasons/set-current", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: s.season }),
+      }).catch(() => {});
+    }
     setSaving(false);
     if (error) return toast.error(error.message);
     toast.success("Sazlamalar saklandy");
@@ -141,13 +152,31 @@ function SettingsPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Möwsüm</Label>
-              <Input
+              <div className="flex items-center justify-between gap-2">
+                <Label>Möwsüm</Label>
+                <Link
+                  to="/seasons"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <CalendarRange className="size-3" /> Möwsümleri dolandyr
+                </Link>
+              </div>
+              <Select
                 value={s.season}
-                onChange={(e) => setS({ ...s, season: e.target.value })}
+                onValueChange={(v) => setS({ ...s, season: v })}
                 disabled={!canEdit}
-                placeholder="2025/2026"
-              />
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Möwsümi saýlaň" />
+                </SelectTrigger>
+                <SelectContent>
+                  {Array.from(new Set([s.season, ...seasonNames].filter(Boolean))).map((sn) => (
+                    <SelectItem key={sn} value={sn}>
+                      {sn}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

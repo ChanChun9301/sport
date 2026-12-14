@@ -10,6 +10,8 @@ export interface AuthUser {
   avatar_url: string | null;
   phone: string | null;
   faculty: string | null;
+  department: string | null;
+  team_name: string | null;
   bio: string | null;
   favorite_sport: string | null;
   created_at?: string;
@@ -24,6 +26,8 @@ export interface ProfileUpdateInput {
   avatar_url?: string | null;
   phone?: string | null;
   faculty?: string | null;
+  department?: string | null;
+  team_name?: string | null;
   bio?: string | null;
   favorite_sport?: string | null;
 }

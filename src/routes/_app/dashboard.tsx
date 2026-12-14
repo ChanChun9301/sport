@@ -3,10 +3,20 @@ import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { db } from "@/lib/db";
 import { apiFetch } from "@/lib/session-token";
-import { DEFAULT_SEASONS, SPORT_LABELS, teamParticipatesIn } from "@/lib/sports";
+import { useSeasons } from "@/lib/use-seasons";
+import {
+  DEFAULT_SEASONS,
+  SPORT_LABELS,
+  formatMatchParticipantsFullList,
+  formatMatchParticipantsTitle,
+  formatMatchScoreSummary,
+  getMatchParticipants,
+  getMatchSportLabel,
+  teamParticipatesIn,
+} from "@/lib/sports";
 import type { SportKind } from "@/lib/schedule-generator";
 import {
-  computeOverallTeamStats,
+  computeInstituteStandings,
   computeStandings,
   type MatchLite,
 } from "@/lib/standings";
@@ -32,7 +42,6 @@ import {
   Megaphone,
   MessageSquarePlus,
   Pin,
-  Star,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -48,19 +57,21 @@ type Team = {
 type IndPlayer = { id: string; full_name: string; sport: SportKind };
 type TeamPlayer = { id: string; team_id: string; full_name: string; rating?: number | null };
 
-const SPORT_FILTERS: Array<{ key: "all" | SportKind; label: string }> = [
+const SPORT_FILTERS: Array<{ key: "all" | "custom" | SportKind; label: string }> = [
   { key: "all", label: "Ähli sportlar" },
   { key: "voleybol", label: "Woleýbol" },
   { key: "mini_futbol", label: "Kiçi-futbol" },
   { key: "shashka", label: "Şaşka" },
   { key: "kusht", label: "Küşt" },
   { key: "stol_tennis", label: "Stol tennisi" },
+  { key: "custom", label: "Baýramçylyk ýörite" },
 ];
 
 function Dashboard() {
   const { user, role } = useAuth();
   const isAdmin = role === "admin";
   const isGuest = role === "guest";
+  const { seasonNames, currentSeason } = useSeasons();
   const [matches, setMatches] = useState<MatchLite[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [indPlayers, setIndPlayers] = useState<IndPlayer[]>([]);
@@ -69,7 +80,7 @@ function Dashboard() {
   const [announcements, setAnnouncements] = useState<any[]>([]);
   const [suggestions, setSuggestions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [sportFilter, setSportFilter] = useState<"all" | SportKind>("all");
+  const [sportFilter, setSportFilter] = useState<"all" | "custom" | SportKind>("all");
   const [seasonFilter, setSeasonFilter] = useState<string>("all");
 
   async function loadAll() {
@@ -117,17 +128,17 @@ function Dashboard() {
   }, [isGuest]);
 
   const seasons = useMemo(() => {
-    const set = new Set<string>(DEFAULT_SEASONS);
+    const set = new Set<string>(seasonNames);
     matches.forEach((m) => m.season && set.add(m.season));
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [matches]);
+  }, [seasonNames, matches]);
 
   const seasonMatches = useMemo(
     () =>
       seasonFilter === "all"
         ? matches
-        : matches.filter((m) => (m.season ?? DEFAULT_SEASONS[0]) === seasonFilter),
-    [matches, seasonFilter],
+        : matches.filter((m) => (m.season ?? currentSeason ?? DEFAULT_SEASONS[0]) === seasonFilter),
+    [matches, seasonFilter, currentSeason],
   );
 
   const teamMap = useMemo(() => Object.fromEntries(teams.map((t) => [t.id, t.name])), [teams]);
@@ -149,21 +160,14 @@ function Dashboard() {
   const planned = seasonMatches.filter((m) => m.status !== "completed");
   const pendingSuggestions = suggestions.filter((s) => s.status === "pending");
 
-  const overallTeamStats = useMemo(
-    () => computeOverallTeamStats(teams, seasonMatches),
+  const instituteStandings = useMemo(
+    () => computeInstituteStandings(teams, seasonMatches, { sport: "all", includeHoliday: false }),
     [teams, seasonMatches],
   );
 
   const topClubs = useMemo(
-    () =>
-      [...teams]
-        .map((t) => ({
-          ...t,
-          stats: overallTeamStats[t.id] ?? { played: 0, wins: 0, draws: 0, losses: 0, rating: t.rating ?? 1000 },
-        }))
-        .sort((a, b) => b.stats.rating - a.stats.rating)
-        .slice(0, 5),
-    [teams, overallTeamStats],
+    () => [...instituteStandings].sort((a, b) => b.rating - a.rating).slice(0, 6),
+    [instituteStandings],
   );
 
   const kpis = [
@@ -211,35 +215,37 @@ function Dashboard() {
     const tid = side === 1 ? m.team1_id : m.team2_id;
     const pid = side === 1 ? m.player1_id : m.player2_id;
     const board = side === 1 ? m.details?.player1_name : m.details?.player2_name;
+    const custom = side === 1 ? m.details?.custom_team1_name : m.details?.custom_team2_name;
     if (tid) {
       const base = teamMap[tid] ?? "—";
       return board ? `${base} (${board})` : base;
     }
     if (pid) return playerMap[pid] ?? "—";
+    if (custom) return String(custom);
     return "Garaşylýar";
   };
 
   return (
-    <div className="p-6 lg:p-10 space-y-8 max-w-7xl">
+    <div className="max-w-7xl mx-auto px-6 lg:px-10 py-8 space-y-7">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="flex items-start gap-3.5">
-          <SportBrandLogo className="size-12 hidden sm:block mt-0.5" />
+          <SportBrandLogo className="size-10 hidden sm:block mt-0.5" />
           <div>
-            <p className="text-xs font-semibold text-primary">
+            <p className="text-xs font-medium text-primary">
               "Sport" ulgamy · {isGuest ? "Myhman tertibi" : user?.full_name || user?.username}
             </p>
-            <h1 className="mt-1 text-3xl lg:text-4xl font-bold tracking-tight">
+            <h1 className="mt-0.5 text-2xl lg:text-3xl font-semibold tracking-tight">
               Dolandyryş paneli
             </h1>
-            <p className="text-muted-foreground mt-1">
-              Institut sport bäsleşikleri, bitewi komandalar, möwsüm taryhy, reýting we galereýa.
+            <p className="text-sm text-muted-foreground mt-1">
+              Sport bäsleşikleri, umumy reýting, oýun tertibi we netijeler.
             </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Select value={seasonFilter} onValueChange={setSeasonFilter}>
-            <SelectTrigger className="w-40 h-9">
+            <SelectTrigger className="w-40 h-9 text-xs bg-card">
               <SelectValue placeholder="Möwsüm" />
             </SelectTrigger>
             <SelectContent>
@@ -252,36 +258,33 @@ function Dashboard() {
             </SelectContent>
           </Select>
 
-          <Button asChild variant="outline" size="sm" className="gap-1.5">
-            <Link to="/teams">
-              <Users className="size-4" /> Komandalar
+          <Button asChild variant="outline" size="sm" className="gap-1.5 h-9 text-xs">
+            <Link to="/stats">
+              <Trophy className="size-3.5 text-primary" /> Statistika we reýting
             </Link>
           </Button>
-          <Button asChild variant="outline" size="sm" className="gap-1.5">
+          <Button asChild variant="outline" size="sm" className="gap-1.5 h-9 text-xs">
             <Link to="/bracket">
-              <GitBranch className="size-4" /> Liga shemasy
+              <GitBranch className="size-3.5" /> Liga shemasy
             </Link>
           </Button>
-          <Button asChild size="sm" className="gap-1.5">
+          <Button asChild size="sm" className="gap-1.5 h-9 text-xs">
             <Link to="/announcements">
-              <Megaphone className="size-4" /> {isAdmin ? "Bildiriş dolandyryşy" : "Bildirişler"}
+              <Megaphone className="size-3.5" /> Bildirişler
             </Link>
           </Button>
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Unified Calm KPI Strip */}
+      <div className="rounded-xl border border-border/75 bg-card grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border/60">
         {kpis.map((k) => (
-          <div key={k.label} className="bg-card rounded-2xl border border-border p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-muted-foreground">{k.label}</span>
-              <k.icon className="size-4 text-primary" />
-            </div>
-            <div className="text-3xl font-bold mt-2 tabular-nums">
+          <div key={k.label} className="px-5 py-4">
+            <div className="text-xs text-muted-foreground">{k.label}</div>
+            <div className="text-2xl font-semibold mt-1 tracking-tight tabular-nums">
               {loading ? "—" : k.value}
             </div>
-            <div className="text-xs text-muted-foreground mt-1">{k.sub}</div>
+            <div className="text-xs text-muted-foreground mt-0.5 truncate">{k.sub}</div>
           </div>
         ))}
       </div>
@@ -290,7 +293,7 @@ function Dashboard() {
       <UpcomingCountdownWidget
         matches={seasonMatches as any}
         announcements={announcements}
-        resolveMatchTitle={(m) => `${nameOf(m, 1)} vs ${nameOf(m, 2)}`}
+        resolveMatchTitle={(m) => formatMatchParticipantsTitle(m, teamMap, playerMap)}
         sportFilter={sportFilter}
       />
 
@@ -451,7 +454,11 @@ function Dashboard() {
               const spTeams = teams.filter((t) => teamParticipatesIn(t, sp));
               const rows = computeStandings(
                 sp,
-                seasonMatches.filter((m) => m.details?.stage !== "bracket"),
+                seasonMatches.filter(
+                  (m) =>
+                    m.details?.stage !== "bracket" &&
+                    !(m.details?.stage === "holiday" && m.details?.exclude_from_league !== false),
+                ),
                 (id) => teamMap[id] ?? "—",
                 baseRatings,
               ).slice(0, 5);
@@ -489,47 +496,54 @@ function Dashboard() {
           </div>
         </section>
 
-        {/* Top Rated Clubs */}
-        <aside className="xl:col-span-4 bg-card rounded-2xl border border-border p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="font-bold text-lg flex items-center gap-1.5">
-              <Star className="size-4 text-gold" /> Komanda reýtingi
-            </h2>
-            <Link to="/stats" className="text-xs font-semibold text-primary hover:underline">
-              Hemmesi
+        {/* Top Rated Clubs — Overall Competition Table Preview */}
+        <aside className="xl:col-span-4 bg-card rounded-xl border border-border/75 p-5">
+          <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-border/50">
+            <h2 className="font-semibold text-base">Umumy reýting tablisasy</h2>
+            <Link to="/stats" className="text-xs font-medium text-primary hover:underline">
+              Doly tablisa →
             </Link>
           </div>
           {topClubs.length === 0 ? (
             <p className="text-sm text-muted-foreground py-6 text-center">Komanda ýok</p>
           ) : (
-            <div className="space-y-3.5">
+            <div className="divide-y divide-border/50">
+              <div className="grid grid-cols-[1fr_auto_auto_auto] gap-3 pb-2 text-[11px] font-medium text-muted-foreground">
+                <span>Komanda</span>
+                <span className="text-center w-9">O / Ý</span>
+                <span className="text-center w-8">Utuk</span>
+                <span className="text-right w-12">Reýting</span>
+              </div>
               {topClubs.map((t, i) => (
                 <Link
                   key={t.id}
                   to={`/teams/${t.id}`}
-                  className="flex items-center gap-3 hover:bg-muted/40 p-1.5 -mx-1.5 rounded-lg transition-colors"
+                  className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-3 py-2.5 hover:bg-muted/35 -mx-2 px-2 rounded-lg transition-colors"
                 >
-                  <span className="font-mono text-xs text-muted-foreground w-4">{i + 1}</span>
-                  {t.logo_url ? (
-                    <img
-                      src={t.logo_url}
-                      alt={t.name}
-                      className="size-8 rounded-lg object-contain border bg-background p-0.5 shrink-0"
-                    />
-                  ) : (
-                    <div className="size-8 rounded-lg bg-primary/10 text-primary grid place-items-center text-xs font-bold shrink-0">
-                      {t.name.slice(0, 2).toUpperCase()}
-                    </div>
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-semibold truncate">{t.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {t.stats.wins} ýeňiş · {t.stats.played} oýun
-                    </div>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="font-mono text-xs text-muted-foreground w-4 shrink-0">{i + 1}</span>
+                    {t.logoUrl ? (
+                      <img
+                        src={t.logoUrl}
+                        alt={t.name}
+                        className="size-6 rounded-md object-contain border border-border/60 bg-background p-0.5 shrink-0"
+                      />
+                    ) : (
+                      <div className="size-6 rounded-md bg-primary/10 text-primary grid place-items-center text-[10px] font-semibold shrink-0">
+                        {t.name.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <span className="text-sm font-medium truncate">{t.name}</span>
                   </div>
-                  <div className="text-sm font-bold font-mono tabular-nums text-primary">
-                    {t.stats.rating}
-                  </div>
+                  <span className="text-xs font-mono text-muted-foreground text-center w-9 tabular-nums">
+                    {t.played}/{t.wins}
+                  </span>
+                  <span className="text-xs font-mono font-semibold text-center w-8 tabular-nums">
+                    {t.points}
+                  </span>
+                  <span className="text-xs font-mono font-semibold text-primary text-right w-12 tabular-nums">
+                    {t.rating}
+                  </span>
                 </Link>
               ))}
             </div>
@@ -550,28 +564,48 @@ function Dashboard() {
             <p className="text-sm text-muted-foreground py-6 text-center">Geçirilen oýun ýok</p>
           ) : (
             <div className="divide-y divide-border/60">
-              {recent.map((m: any) => (
-                <div key={m.id} className="py-3 space-y-1">
-                  <div className="flex items-center gap-3 text-sm">
-                    <div className="w-24 shrink-0 text-xs text-muted-foreground">
-                      <div className="font-mono text-foreground">{m.match_date}</div>
-                      <div>{SPORT_LABELS[m.sport]}</div>
+              {recent.map((m: any) => {
+                const participants = getMatchParticipants(m);
+                const isMulti = participants.length > 2;
+                return (
+                  <div key={m.id} className="py-3 space-y-1">
+                    <div className="flex items-center gap-3 text-sm">
+                      <div className="w-24 shrink-0 text-xs text-muted-foreground">
+                        <div className="font-mono text-foreground">{m.match_date}</div>
+                        <div className="truncate">{getMatchSportLabel(m)}</div>
+                      </div>
+                      {isMulti ? (
+                        <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">
+                              {formatMatchParticipantsTitle(m, teamMap, playerMap)}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              {formatMatchParticipantsFullList(m, teamMap, playerMap)}
+                            </div>
+                          </div>
+                          <span className="px-2.5 py-0.5 rounded bg-muted font-mono text-xs font-bold tabular-nums shrink-0">
+                            {formatMatchScoreSummary(m)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex-1 flex items-center gap-2 min-w-0">
+                          <span className="flex-1 text-right font-medium truncate">{nameOf(m, 1)}</span>
+                          <span className="px-2.5 py-0.5 rounded bg-muted font-mono font-bold tabular-nums shrink-0">
+                            {m.score1 ?? 0} : {m.score2 ?? 0}
+                          </span>
+                          <span className="flex-1 font-medium truncate">{nameOf(m, 2)}</span>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex-1 flex items-center gap-2 min-w-0">
-                      <span className="flex-1 text-right font-medium truncate">{nameOf(m, 1)}</span>
-                      <span className="px-2.5 py-0.5 rounded bg-muted font-mono font-bold tabular-nums shrink-0">
-                        {m.score1 ?? 0} : {m.score2 ?? 0}
-                      </span>
-                      <span className="flex-1 font-medium truncate">{nameOf(m, 2)}</span>
-                    </div>
+                    {m.details?.mvp_player_name && (
+                      <div className="pl-[108px] text-[11px] text-muted-foreground truncate">
+                        Iň gowy oýunçy: <span className="font-semibold text-primary">{m.details.mvp_player_name}</span>
+                      </div>
+                    )}
                   </div>
-                  {m.details?.mvp_player_name && (
-                    <div className="pl-[108px] text-[11px] text-muted-foreground truncate">
-                      Iň gowy oýunçy: <span className="font-semibold text-primary">{m.details.mvp_player_name}</span>
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -596,10 +630,10 @@ function Dashboard() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-semibold truncate">
-                      {nameOf(u, 1)} vs {nameOf(u, 2)}
+                      {formatMatchParticipantsTitle(u, teamMap, playerMap)}
                     </div>
                     <div className="text-xs text-muted-foreground truncate">
-                      {SPORT_LABELS[u.sport]} · {u.venue}
+                      {getMatchSportLabel(u)} · {u.venue}
                     </div>
                   </div>
                 </div>

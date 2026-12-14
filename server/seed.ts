@@ -103,26 +103,36 @@ export async function seedInitialData() {
         // Nesil — across ALL 5 sports!
         { teamId: clubIds[0], sport: "voleybol", full_name: "Maksat Geldiýew", num: 7, pos: "Hüjümçi", grp: "NS-301", rating: 1290, faculty: "Sanly tehnologiýalar fakulteti", birth_year: 2004, height_cm: 189, weight_kg: 79, seasons_played: "2023/2024 – 2025/2026", bio: "2024/2025 möwsüminiň MVP-si, esasy hüjümçi." },
         { teamId: clubIds[0], sport: "mini_futbol", full_name: "Didar Durdyýew", num: 10, pos: "Hüjümçi", grp: "NS-302", rating: 1310, faculty: "Sanly tehnologiýalar fakulteti", birth_year: 2003, height_cm: 178, weight_kg: 72, seasons_played: "2022/2023 – 2025/2026", bio: "Möwsümiň iň gowy bombardiri, toparyň kapitany." },
+        { teamId: clubIds[0], sport: "mini_futbol", full_name: "Ýunus Berdiýew", num: 8, pos: "Ýarym goragçy", grp: "NS-204", rating: 1235, faculty: "Sanly tehnologiýalar fakulteti", birth_year: 2004, height_cm: 176, weight_kg: 70, seasons_played: "2023/2024 – 2025/2026", bio: "Takyk paslary bilen tanalýan oýun gurnaýjy." },
         { teamId: clubIds[0], sport: "shashka", full_name: "Aýna Öwezowa", num: 1, pos: "1-nji tagta", grp: "NS-201", rating: 1275, faculty: "Ykdysadyýet fakulteti", birth_year: 2005, height_cm: 166, weight_kg: 55, seasons_played: "2024/2025 – 2025/2026", bio: "Institutyň zenanlar şaşka birinjiliginiň ýeňijisi." },
         { teamId: clubIds[0], sport: "kusht", full_name: "Gurban Myradow", num: 2, pos: "Ussat", grp: "NS-401", rating: 1340, faculty: "Inženerçilik fakulteti", birth_year: 2003, height_cm: 176, weight_kg: 70, seasons_played: "2022/2023 – 2025/2026", bio: "Ýeňlişsiz küşt çempiony." },
         { teamId: clubIds[0], sport: "stol_tennis", full_name: "Selim Hojageldiýew", num: 4, pos: "Ýekelik", grp: "NS-205", rating: 1220, faculty: "Sanly tehnologiýalar fakulteti", birth_year: 2005, height_cm: 175, weight_kg: 68, seasons_played: "2024/2025 – 2025/2026", bio: "Çalt hüjüm usuly bilen tapawutlanýar." },
 
         // Sanly Tehnologiýa
         { teamId: clubIds[1], sport: "voleybol", full_name: "Süleýman Annabaýew", num: 12, pos: "Pas beriji", grp: "ST-302", rating: 1240, faculty: "Sanly tehnologiýalar fakulteti", birth_year: 2004, height_cm: 184, weight_kg: 76, seasons_played: "2023/2024 – 2025/2026", bio: "Oýun gurnaýjy we tapgyryň iň gowy pas berijisi." },
+        { teamId: clubIds[1], sport: "mini_futbol", full_name: "Söhbet Nurmuhammedow", num: 11, pos: "Hüjümçi", grp: "ST-301", rating: 1255, faculty: "Sanly tehnologiýalar fakulteti", birth_year: 2004, height_cm: 179, weight_kg: 73, seasons_played: "2023/2024 – 2025/2026", bio: "Çalt hüjümçi we ganat oýunçysy." },
         { teamId: clubIds[1], sport: "shashka", full_name: "Merjen Kakaýewa", num: 1, pos: "1-nji tagta", grp: "ST-204", rating: 1215, faculty: "Sanly tehnologiýalar fakulteti", birth_year: 2005, height_cm: 164, weight_kg: 54, seasons_played: "2024/2025 – 2025/2026", bio: "Şaşka boýunça ýokary reýtingli oýunçy." },
         { teamId: clubIds[1], sport: "kusht", full_name: "Batyr Amanow", num: 3, pos: "Tagta oýunçy", grp: "ST-305", rating: 1260, faculty: "Kiberhowpsuzlyk fakulteti", birth_year: 2004, height_cm: 180, weight_kg: 74, seasons_played: "2023/2024 – 2025/2026", bio: "Küşt boýunça bürünç medal eýesi." },
 
         // Energetika
         { teamId: clubIds[2], sport: "voleybol", full_name: "Arslan Hudaýberdiýew", num: 4, pos: "Blokçy", grp: "EN-201", rating: 1205, faculty: "Energetika fakulteti", birth_year: 2005, height_cm: 192, weight_kg: 82, seasons_played: "2024/2025 – 2025/2026", bio: "Merkezi blokçy." },
+        { teamId: clubIds[2], sport: "mini_futbol", full_name: "Rasul Täçmyradow", num: 9, pos: "Hüjümçi", grp: "EN-302", rating: 1245, faculty: "Energetika fakulteti", birth_year: 2003, height_cm: 181, weight_kg: 75, seasons_played: "2022/2023 – 2025/2026", bio: "Energetika toparynyň esasy bombardiri." },
         { teamId: clubIds[2], sport: "kusht", full_name: "Kemal Öwezow", num: 1, pos: "1-nji tagta", grp: "EN-303", rating: 1230, faculty: "Energetika fakulteti", birth_year: 2004, height_cm: 177, weight_kg: 71, seasons_played: "2023/2024 – 2025/2026", bio: "Toparyň esasy küşt oýunçysy." },
         { teamId: clubIds[2], sport: "stol_tennis", full_name: "Merdan Ataýew", num: 8, pos: "Ýekelik", grp: "EN-202", rating: 1190, faculty: "Energetika fakulteti", birth_year: 2005, height_cm: 174, weight_kg: 66, seasons_played: "2024/2025 – 2025/2026", bio: "Ýekelik we jübüt oýunlaryň gatnaşyjysy." },
 
         // Oguzhan FK
         { teamId: clubIds[3], sport: "mini_futbol", full_name: "Eziz Meredow", num: 1, pos: "Derwezeban", grp: "OG-401", rating: 1225, faculty: "Inžener-mehanika fakulteti", birth_year: 2003, height_cm: 186, weight_kg: 80, seasons_played: "2022/2023 – 2025/2026", bio: "Toparyň tejribeli derwezebany." },
+        { teamId: clubIds[3], sport: "mini_futbol", full_name: "Kuwwat Çaryýew", num: 7, pos: "Hüjümçi", grp: "OG-302", rating: 1240, faculty: "Inžener-mehanika fakulteti", birth_year: 2004, height_cm: 177, weight_kg: 71, seasons_played: "2023/2024 – 2025/2026", bio: "Oguzhan FK toparynyň öňdebaryjy hüjümçisi." },
         { teamId: clubIds[3], sport: "shashka", full_name: "Läle Saparowa", num: 2, pos: "1-nji tagta", grp: "OG-102", rating: 1180, faculty: "Ykdysadyýet fakulteti", birth_year: 2006, height_cm: 165, weight_kg: 53, seasons_played: "2025/2026", bio: "Ýaş geljegi uly şaşkaçy." },
 
         // Altyn Asyr
-        { teamId: clubIds[4], sport: "mini_futbol", full_name: "Begenç Aşyrow", num: 9, pos: "Ýarym goragçy", grp: "AA-305", rating: 1195, faculty: "Maglumat ulgamlary fakulteti", birth_year: 2004, height_cm: 176, weight_kg: 71, seasons_played: "2023/2024 – 2025/2026", bio: "Oýun gurujy ýarym goragçy." },
+        { teamId: clubIds[4], sport: "mini_futbol", full_name: "Begenç Aşyrow", num: 9, pos: "Ýarym goragçy", grp: "AA-305", rating: 1250, faculty: "Maglumat ulgamlary fakulteti", birth_year: 2004, height_cm: 176, weight_kg: 71, seasons_played: "2023/2024 – 2025/2026", bio: "Oýun gurujy ýarym goragçy." },
+        { teamId: clubIds[4], sport: "mini_futbol", full_name: "Azym Garryýew", num: 14, pos: "Hüjümçi", grp: "AA-204", rating: 1210, faculty: "Maglumat ulgamlary fakulteti", birth_year: 2005, height_cm: 180, weight_kg: 74, seasons_played: "2024/2025 – 2025/2026", bio: "Altyn Asyr toparynyň hüjümçisi." },
+
+        // Berkarar
+        { teamId: clubIds[5], sport: "mini_futbol", full_name: "Pälwan Kulyýew", num: 5, pos: "Goragçy", grp: "BK-301", rating: 1185, faculty: "Inženerçilik fakulteti", birth_year: 2004, height_cm: 182, weight_kg: 77, seasons_played: "2023/2024 – 2025/2026", bio: "Berkarar toparynyň kapitany we goragçysy." },
+        { teamId: clubIds[6], sport: "mini_futbol", full_name: "Wepa Täçmämmedow", num: 10, pos: "Hüjümçi", grp: "HZ-202", rating: 1175, faculty: "Ykdysadyýet fakulteti", birth_year: 2005, height_cm: 178, weight_kg: 72, seasons_played: "2024/2025 – 2025/2026", bio: "Hazar toparynyň esasy hüjümçisi." },
+        { teamId: clubIds[7], sport: "mini_futbol", full_name: "Muhammet Annageldiýew", num: 8, pos: "Ýarym goragçy", grp: "YL-104", rating: 1165, faculty: "Inžener-mehanika fakulteti", birth_year: 2005, height_cm: 175, weight_kg: 69, seasons_played: "2024/2025 – 2025/2026", bio: "Ýaşlyk toparynyň oýun gurnaýjysy." },
       ];
       for (const p of samplePlayers) {
         db.prepare(
@@ -212,29 +222,100 @@ export async function seedInitialData() {
         adminId,
       );
 
-      // Mini-futbol matches (unified teams)
-      const mfLeague: Array<[number, number, number, number, string]> = [
-        [0, 3, 4, 2, "2026-11-22"],
-        [1, 4, 2, 2, "2026-11-23"],
-        [2, 5, 3, 1, "2026-11-24"],
-        [0, 4, 5, 1, "2026-11-29"],
+      // Mini-futbol matches (unified teams) with full per-player goals, assists, yellow & red cards
+      const mfLeague: Array<{
+        i1: number;
+        i2: number;
+        s1: number;
+        s2: number;
+        dt: string;
+        stats: Array<{ name: string; teamIdx: number; goals: number; assists: number; yellow_cards: number; red_cards: number }>;
+      }> = [
+        {
+          i1: 0,
+          i2: 3,
+          s1: 4,
+          s2: 2,
+          dt: "2026-11-22",
+          stats: [
+            { name: "Didar Durdyýew", teamIdx: 0, goals: 3, assists: 1, yellow_cards: 1, red_cards: 0 },
+            { name: "Ýunus Berdiýew", teamIdx: 0, goals: 1, assists: 3, yellow_cards: 0, red_cards: 0 },
+            { name: "Kuwwat Çaryýew", teamIdx: 3, goals: 2, assists: 0, yellow_cards: 1, red_cards: 0 },
+            { name: "Eziz Meredow", teamIdx: 3, goals: 0, assists: 1, yellow_cards: 0, red_cards: 0 },
+          ],
+        },
+        {
+          i1: 1,
+          i2: 4,
+          s1: 2,
+          s2: 2,
+          dt: "2026-11-23",
+          stats: [
+            { name: "Söhbet Nurmuhammedow", teamIdx: 1, goals: 2, assists: 0, yellow_cards: 1, red_cards: 0 },
+            { name: "Begenç Aşyrow", teamIdx: 4, goals: 1, assists: 1, yellow_cards: 2, red_cards: 1 },
+            { name: "Azym Garryýew", teamIdx: 4, goals: 1, assists: 1, yellow_cards: 0, red_cards: 0 },
+          ],
+        },
+        {
+          i1: 2,
+          i2: 5,
+          s1: 3,
+          s2: 1,
+          dt: "2026-11-24",
+          stats: [
+            { name: "Rasul Täçmyradow", teamIdx: 2, goals: 3, assists: 0, yellow_cards: 0, red_cards: 0 },
+            { name: "Pälwan Kulyýew", teamIdx: 5, goals: 1, assists: 0, yellow_cards: 1, red_cards: 1 },
+          ],
+        },
+        {
+          i1: 0,
+          i2: 4,
+          s1: 5,
+          s2: 1,
+          dt: "2026-11-29",
+          stats: [
+            { name: "Didar Durdyýew", teamIdx: 0, goals: 3, assists: 2, yellow_cards: 0, red_cards: 0 },
+            { name: "Ýunus Berdiýew", teamIdx: 0, goals: 2, assists: 2, yellow_cards: 1, red_cards: 0 },
+            { name: "Begenç Aşyrow", teamIdx: 4, goals: 1, assists: 0, yellow_cards: 1, red_cards: 0 },
+          ],
+        },
       ];
-      for (const [i1, i2, s1, s2, dt] of mfLeague) {
-        const scorers =
-          i1 === 0
-            ? [{ name: "Didar Durdyýew", team_id: clubIds[0], goals: 3 }]
-            : [{ name: "Begenç Aşyrow", team_id: clubIds[i1], goals: 2 }];
+      for (const m of mfLeague) {
+        const player_stats = m.stats.map((st) => ({
+          name: st.name,
+          team_id: clubIds[st.teamIdx],
+          goals: st.goals,
+          assists: st.assists,
+          yellow_cards: st.yellow_cards,
+          red_cards: st.red_cards,
+        }));
+        const scorers = player_stats
+          .filter((st) => st.goals > 0)
+          .map((st) => ({ name: st.name, team_id: st.team_id, goals: st.goals }));
+        const yellow1 = player_stats
+          .filter((st) => st.team_id === clubIds[m.i1])
+          .reduce((acc, st) => acc + st.yellow_cards, 0);
+        const yellow2 = player_stats
+          .filter((st) => st.team_id === clubIds[m.i2])
+          .reduce((acc, st) => acc + st.yellow_cards, 0);
+        const red1 = player_stats
+          .filter((st) => st.team_id === clubIds[m.i1])
+          .reduce((acc, st) => acc + st.red_cards, 0);
+        const red2 = player_stats
+          .filter((st) => st.team_id === clubIds[m.i2])
+          .reduce((acc, st) => acc + st.red_cards, 0);
+
         db.prepare(
           `INSERT INTO matches (id, sport, season, round_number, team1_id, team2_id, match_date, match_time, venue, status, score1, score2, details, created_by)
            VALUES (?, 'mini_futbol', '2025/2026', 1, ?, ?, ?, '16:30', 'Kiçi-futbol meýdançasy', 'completed', ?, ?, ?, ?)`,
         ).run(
           crypto.randomUUID(),
-          clubIds[i1],
-          clubIds[i2],
-          dt,
-          s1,
-          s2,
-          JSON.stringify({ stage: "league", scorers }),
+          clubIds[m.i1],
+          clubIds[m.i2],
+          m.dt,
+          m.s1,
+          m.s2,
+          JSON.stringify({ stage: "league", scorers, player_stats, yellow1, yellow2, red1, red2 }),
           adminId,
         );
       }
@@ -666,6 +747,370 @@ export async function seedInitialData() {
         fp.height_cm,
         fp.weight_kg,
         fp.bio,
+      );
+    }
+  }
+
+  // Ensure dedicated seasons registry is populated and synchronized
+  const seasonCount = (db.prepare("SELECT COUNT(*) AS n FROM seasons").get() as { n: number }).n;
+  const activeSettings = db.prepare("SELECT season, season_statuses FROM app_settings WHERE singleton = 1").get() as
+    | { season?: string; season_statuses?: string }
+    | undefined;
+  const currentSeasonName = activeSettings?.season || "2025/2026";
+  let savedStatuses: Record<string, string> = {};
+  try {
+    savedStatuses = activeSettings?.season_statuses ? JSON.parse(activeSettings.season_statuses) : {};
+  } catch {
+    savedStatuses = {};
+  }
+
+  if (seasonCount === 0) {
+    const baseSeasons = [
+      {
+        name: "2025/2026",
+        start_date: "2025-09-01",
+        end_date: "2026-06-30",
+        status: savedStatuses["2025/2026"] || "active",
+        is_current: currentSeasonName === "2025/2026" ? 1 : 0,
+        notes: "2025/2026 okuw ýylynyň sport möwsümi",
+      },
+      {
+        name: "2024/2025",
+        start_date: "2024-09-01",
+        end_date: "2025-06-30",
+        status: savedStatuses["2024/2025"] || "completed",
+        is_current: currentSeasonName === "2024/2025" ? 1 : 0,
+        notes: "2024/2025 okuw ýylynyň jemlenen möwsümi",
+      },
+      {
+        name: "2023/2024",
+        start_date: "2023-09-01",
+        end_date: "2024-06-30",
+        status: savedStatuses["2023/2024"] || "completed",
+        is_current: currentSeasonName === "2023/2024" ? 1 : 0,
+        notes: "Arhiw sport möwsümi",
+      },
+    ];
+    for (const s of baseSeasons) {
+      db.prepare(
+        `INSERT OR IGNORE INTO seasons (id, name, start_date, end_date, status, is_current, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(crypto.randomUUID(), s.name, s.start_date, s.end_date, s.status, s.is_current, s.notes);
+    }
+  }
+
+  // Also sync any distinct seasons referenced in matches, awards, or app_settings
+  const referenced = new Set<string>([currentSeasonName]);
+  for (const r of db.prepare("SELECT DISTINCT season FROM matches WHERE season IS NOT NULL AND season != ''").all() as {
+    season: string;
+  }[]) {
+    referenced.add(r.season);
+  }
+  for (const r of db
+    .prepare("SELECT DISTINCT season FROM season_awards WHERE season IS NOT NULL AND season != ''")
+    .all() as { season: string }[]) {
+    referenced.add(r.season);
+  }
+  for (const sName of referenced) {
+    const exists = db.prepare("SELECT id FROM seasons WHERE name = ?").get(sName);
+    if (!exists) {
+      db.prepare(`INSERT INTO seasons (id, name, status, is_current) VALUES (?, ?, ?, ?)`).run(
+        crypto.randomUUID(),
+        sName,
+        savedStatuses[sName] === "completed" ? "completed" : "active",
+        sName === currentSeasonName ? 1 : 0,
+      );
+    }
+  }
+
+  // Ensure tournament teams have mini_futbol players & existing completed mini_futbol matches have per-player stats
+  const ensureFutsalPlayers: Array<{
+    teamPattern: string;
+    full_name: string;
+    num: number;
+    pos: string;
+    grp: string;
+    rating: number;
+    faculty: string;
+  }> = [
+    { teamPattern: "nesil", full_name: "Ýunus Berdiýew", num: 8, pos: "Ýarym goragçy", grp: "NS-204", rating: 1235, faculty: "Sanly tehnologiýalar fakulteti" },
+    { teamPattern: "sanly%", full_name: "Söhbet Nurmuhammedow", num: 11, pos: "Hüjümçi", grp: "ST-301", rating: 1255, faculty: "Sanly tehnologiýalar fakulteti" },
+    { teamPattern: "energetika", full_name: "Rasul Täçmyradow", num: 9, pos: "Hüjümçi", grp: "EN-302", rating: 1245, faculty: "Energetika fakulteti" },
+    { teamPattern: "oguzhan%", full_name: "Kuwwat Çaryýew", num: 7, pos: "Hüjümçi", grp: "OG-302", rating: 1240, faculty: "Inžener-mehanika fakulteti" },
+    { teamPattern: "altyn%", full_name: "Azym Garryýew", num: 14, pos: "Hüjümçi", grp: "AA-204", rating: 1210, faculty: "Maglumat ulgamlary fakulteti" },
+    { teamPattern: "berkarar", full_name: "Pälwan Kulyýew", num: 5, pos: "Goragçy", grp: "BK-301", rating: 1185, faculty: "Inženerçilik fakulteti" },
+    { teamPattern: "hazar", full_name: "Wepa Täçmämmedow", num: 10, pos: "Hüjümçi", grp: "HZ-202", rating: 1175, faculty: "Ykdysadyýet fakulteti" },
+    { teamPattern: "ýaşlyk", full_name: "Muhammet Annageldiýew", num: 8, pos: "Ýarym goragçy", grp: "YL-104", rating: 1165, faculty: "Inžener-mehanika fakulteti" },
+  ];
+
+  for (const fp of ensureFutsalPlayers) {
+    const teamRow = db
+      .prepare("SELECT id FROM teams WHERE lower(name) LIKE ? LIMIT 1")
+      .get(fp.teamPattern) as { id: string } | undefined;
+    if (!teamRow) continue;
+    const existsPlayer = db
+      .prepare("SELECT id FROM team_players WHERE team_id = ? AND lower(full_name) = lower(?) LIMIT 1")
+      .get(teamRow.id, fp.full_name);
+    if (!existsPlayer) {
+      db.prepare(
+        `INSERT INTO team_players (id, team_id, sport, full_name, jersey_number, position, group_name, rating, status, seasons_played, faculty)
+         VALUES (?, ?, 'mini_futbol', ?, ?, ?, ?, ?, 'active', '2024/2025 – 2025/2026', ?)`,
+      ).run(crypto.randomUUID(), teamRow.id, fp.full_name, fp.num, fp.pos, fp.grp, fp.rating, fp.faculty);
+    }
+  }
+
+  const completedFutsalMatches = db
+    .prepare(
+      `SELECT id, team1_id, team2_id, score1, score2, details
+       FROM matches
+       WHERE sport = 'mini_futbol' AND status = 'completed'`,
+    )
+    .all() as Array<{
+    id: string;
+    team1_id: string | null;
+    team2_id: string | null;
+    score1: number | null;
+    score2: number | null;
+    details: string | null;
+  }>;
+
+  const hasAnyPlayerStats = completedFutsalMatches.some((m) => {
+    try {
+      const parsed = m.details ? JSON.parse(m.details) : {};
+      return Array.isArray(parsed?.player_stats) && parsed.player_stats.length > 0;
+    } catch {
+      return false;
+    }
+  });
+
+  if (!hasAnyPlayerStats && completedFutsalMatches.length > 0) {
+    const allPlayers = db
+      .prepare("SELECT id, team_id, full_name, sport FROM team_players WHERE status = 'active'")
+      .all() as Array<{ id: string; team_id: string; full_name: string; sport: string | null }>;
+
+    const pickTeamRoster = (teamId: string | null) => {
+      if (!teamId) return [];
+      const mf = allPlayers.filter((p) => p.team_id === teamId && p.sport === "mini_futbol");
+      return mf.length > 0 ? mf : allPlayers.filter((p) => p.team_id === teamId);
+    };
+
+    const backfillTx = db.transaction(() => {
+      completedFutsalMatches.forEach((m, idx) => {
+        let details: Record<string, any> = {};
+        try {
+          details = m.details ? JSON.parse(m.details) : {};
+        } catch {
+          details = {};
+        }
+
+        const r1 = pickTeamRoster(m.team1_id);
+        const r2 = pickTeamRoster(m.team2_id);
+        const s1 = Math.max(0, Number(m.score1 ?? 0));
+        const s2 = Math.max(0, Number(m.score2 ?? 0));
+        const stats: Array<{
+          player_id: string | null;
+          name: string;
+          team_id: string | null;
+          goals: number;
+          assists: number;
+          yellow_cards: number;
+          red_cards: number;
+        }> = [];
+
+        if (m.team1_id && r1.length > 0) {
+          const lead1 = r1[0];
+          const sec1 = r1[1];
+          const leadGoals = sec1 && s1 > 1 ? Math.ceil(s1 * 0.65) : s1;
+          const secGoals = sec1 ? Math.max(0, s1 - leadGoals) : 0;
+          stats.push({
+            player_id: lead1.id,
+            name: lead1.full_name,
+            team_id: m.team1_id,
+            goals: leadGoals,
+            assists: sec1 ? 1 : Math.min(2, s1),
+            yellow_cards: Number(details.yellow1 ?? (idx % 2 === 0 ? 1 : 0)),
+            red_cards: Number(details.red1 ?? 0),
+          });
+          if (sec1) {
+            stats.push({
+              player_id: sec1.id,
+              name: sec1.full_name,
+              team_id: m.team1_id,
+              goals: secGoals,
+              assists: Math.max(1, Math.min(3, leadGoals)),
+              yellow_cards: idx % 3 === 0 ? 1 : 0,
+              red_cards: 0,
+            });
+          }
+        }
+
+        if (m.team2_id && r2.length > 0) {
+          const lead2 = r2[0];
+          const sec2 = r2[1];
+          const leadGoals = sec2 && s2 > 1 ? Math.ceil(s2 * 0.65) : s2;
+          const secGoals = sec2 ? Math.max(0, s2 - leadGoals) : 0;
+          stats.push({
+            player_id: lead2.id,
+            name: lead2.full_name,
+            team_id: m.team2_id,
+            goals: leadGoals,
+            assists: sec2 ? 1 : 0,
+            yellow_cards: Number(details.yellow2 ?? 1),
+            red_cards: Number(details.red2 ?? (idx === 1 || idx === 2 ? 1 : 0)),
+          });
+          if (sec2) {
+            stats.push({
+              player_id: sec2.id,
+              name: sec2.full_name,
+              team_id: m.team2_id,
+              goals: secGoals,
+              assists: Math.max(0, Math.min(2, leadGoals)),
+              yellow_cards: 0,
+              red_cards: 0,
+            });
+          }
+        }
+
+        if (stats.length > 0) {
+          const scorers = stats
+            .filter((s) => s.goals > 0 && s.team_id)
+            .map((s) => ({ name: s.name, team_id: s.team_id, goals: s.goals }));
+          const yellow1 = stats
+            .filter((s) => s.team_id === m.team1_id)
+            .reduce((acc, s) => acc + s.yellow_cards, 0);
+          const yellow2 = stats
+            .filter((s) => s.team_id === m.team2_id)
+            .reduce((acc, s) => acc + s.yellow_cards, 0);
+          const red1 = stats
+            .filter((s) => s.team_id === m.team1_id)
+            .reduce((acc, s) => acc + s.red_cards, 0);
+          const red2 = stats
+            .filter((s) => s.team_id === m.team2_id)
+            .reduce((acc, s) => acc + s.red_cards, 0);
+
+          db.prepare("UPDATE matches SET details = ? WHERE id = ?").run(
+            JSON.stringify({
+              ...details,
+              player_stats: stats,
+              scorers,
+              yellow1,
+              yellow2,
+              red1,
+              red2,
+            }),
+            m.id,
+          );
+        }
+      });
+    });
+    backfillTx();
+  }
+
+  // Seed admin-managed holidays registry if empty
+  const holidayCount = (db.prepare("SELECT COUNT(*) AS n FROM holidays").get() as { n: number }).n;
+  if (holidayCount === 0) {
+    const defaultHolidays = [
+      {
+        name: "Garaşsyzlyk baýramy kubogy",
+        holiday_date: "2026-09-27",
+        default_sport: "mini_futbol",
+        custom_sport_name: null,
+        description: "Türkmenistanyň Garaşsyzlyk güni mynasybetli fakultetara bir gezeklik kubok duşuşygy.",
+      },
+      {
+        name: "Bitaraplyk güni mynasybetli ýoldaşlyk duşuşygy",
+        holiday_date: "2026-12-12",
+        default_sport: "voleybol",
+        custom_sport_name: null,
+        description: "Halkara Bitaraplyk güni mynasybetli baýramçylyk woleýbol oýny.",
+      },
+      {
+        name: "Nowruz baýramy sport festiwaly",
+        holiday_date: "2026-03-21",
+        default_sport: "custom",
+        custom_sport_name: "Estafeta",
+        description: "Nowruz baýramy mynasybetli komandalar arasynda estafeta we sport çäreleri.",
+      },
+      {
+        name: "Talyp ýaşlar güni baýramçylyk oýny",
+        holiday_date: "2026-11-17",
+        default_sport: "custom",
+        custom_sport_name: "Ylgaw (100 m)",
+        description: "Talyp ýaşlar güni mynasybetli tizlik we ýeňil atletika bäsleşigi.",
+      },
+      {
+        name: "Türkmen bedewiniň baýramy ýaryşy",
+        holiday_date: "2026-04-26",
+        default_sport: "custom",
+        custom_sport_name: "Ýüp çekmek",
+        description: "Milli baýramçylyk mynasybetli güýç we agzybirlik ýaryşy.",
+      },
+      {
+        name: "Konstitusiýa we Döwlet baýdagy güni oýny",
+        holiday_date: "2026-05-18",
+        default_sport: "kusht",
+        custom_sport_name: null,
+        description: "Baýramçylyk mynasybetli bir gezeklik küşt bäsleşigi.",
+      },
+      {
+        name: "Täze ýyl baýramy bir gezeklik kubok",
+        holiday_date: "2026-12-28",
+        default_sport: "stol_tennis",
+        custom_sport_name: null,
+        description: "Täze ýyl öňüsyrasynda stol tennisi boýunça baýramçylyk ýaryşy.",
+      },
+      {
+        name: "Ýeňiş güni mynasybetli ýörite ýaryş",
+        holiday_date: "2026-05-09",
+        default_sport: "custom",
+        custom_sport_name: "Kross ylgawy",
+        description: "Baýramçylyk kross ylgawy we sport ýaryşy.",
+      },
+    ];
+
+    for (const h of defaultHolidays) {
+      db.prepare(
+        `INSERT OR IGNORE INTO holidays (id, name, holiday_date, default_sport, custom_sport_name, description, active, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+      ).run(
+        crypto.randomUUID(),
+        h.name,
+        h.holiday_date,
+        h.default_sport,
+        h.custom_sport_name,
+        h.description,
+        adminId || null,
+      );
+    }
+  }
+
+  // Ensure at least one custom-sport holiday match sample exists if no holiday matches exist
+  const holidayMatchesCount = (
+    db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE json_extract(details, '$.stage') = 'holiday'`).get() as {
+      n: number;
+    }
+  ).n;
+  if (holidayMatchesCount === 0) {
+    const topTwo = db.prepare("SELECT id FROM teams ORDER BY rating DESC LIMIT 2").all() as Array<{ id: string }>;
+    if (topTwo.length >= 2) {
+      db.prepare(
+        `INSERT INTO matches (id, sport, season, round_number, team1_id, team2_id, match_date, match_time, venue, status, score1, score2, details, created_by)
+         VALUES (?, 'custom', ?, 1, ?, ?, '2026-03-21', '11:00', 'Daşarky meýdança', 'completed', 2, 1, ?, ?)`,
+      ).run(
+        crypto.randomUUID(),
+        currentSeasonName,
+        topTwo[0].id,
+        topTwo[1].id,
+        JSON.stringify({
+          stage: "holiday",
+          holiday_name: "Nowruz baýramy sport festiwaly",
+          event_kind: "holiday_cup",
+          exclude_from_league: true,
+          custom_sport_name: "Estafeta",
+          score_unit: "utuk",
+          winner_side: "t1",
+        }),
+        adminId || "seed",
       );
     }
   }
